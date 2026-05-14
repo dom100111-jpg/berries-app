@@ -60,11 +60,11 @@
   "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71"
 },
     
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
-    "updates": {
-      "enabled": false
-    }
+    "runtimeVersion": "1.0.0",
+"updates": {
+  "enabled": true,
+  "checkAutomatically": "ON_LOAD",
+  "fallbackToCacheTimeout": 0
+}
   }
 }
