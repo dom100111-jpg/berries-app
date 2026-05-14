@@ -7,24 +7,64 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-video",
+      "expo-audio",
+      "expo-mail-composer",
+      "expo-localization",
+      "expo-asset"
+    ],
+    "scheme": "berries",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.anonymous.berrieswork",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Allow Berries Work to verify your clock-in and clock-out location.",
+        "NSCameraUsageDescription": "Allow Berries Work to take a selfie for clock-in and clock-out proof.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "package": "com.anonymous.berrieswork",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
     },
-    "web": {
-      "favicon": "./assets/favicon.png"
+    "extra": {
+  "router": {},
+  "eas": {
+    "projectId": "2dee1692-bb0c-48d7-976f-0eec58800cee"
+  },
+
+  "EXPO_PUBLIC_SUPABASE_URL": "https://izypoumiqotguixznldf.supabase.co",
+  "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71"
+},
+    
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": false
     }
   }
 }
