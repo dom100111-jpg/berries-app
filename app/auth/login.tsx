@@ -1,28 +1,30 @@
-import { supabase } from "@/src/lib/supabase";
+import { supabase } from "../../src/lib/supabase";
 import { router } from "expo-router";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   Text,
   TextInput,
   TouchableWithoutFeedback,
-  Keyboard,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { linkImportedEmployee } from "../../src/lib/linkImportedEmployee";
 
 export default function LoginScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const onLogin = async () => {
+  const signIn = async () => {
     if (!email.trim() || !password.trim()) {
-      Alert.alert("Missing details", "Please enter your email and password.");
+      Alert.alert("Missing fields", "Enter your email and password.");
       return;
     }
 
@@ -30,78 +32,96 @@ export default function LoginScreen() {
       setLoading(true);
 
       const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
+        email: email.trim().toLowerCase(),
         password,
       });
 
       if (error) {
+        setLoading(false);
         Alert.alert("Login failed", error.message);
         return;
       }
 
-      router.replace("/welcome");
-    } catch (err) {
-      Alert.alert("Error", "Something went wrong while logging in.");
-    } finally {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+
+      if (authError) {
+        setLoading(false);
+        Alert.alert("Login failed", authError.message);
+        return;
+      }
+
+      const user = authData.user;
+
+      if (!user) {
+        setLoading(false);
+        Alert.alert("Login failed", "No authenticated user found.");
+        return;
+      }
+      await linkImportedEmployee(user.id, user.email);
+
+      Keyboard.dismiss();
       setLoading(false);
+
+      // After login, always go to Choose Space
+      router.replace("/auth/choose-space");
+    } catch (err: any) {
+      setLoading(false);
+      Alert.alert("Error", err?.message ?? "Something went wrong.");
     }
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#f5f5f7" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: "#f3f4f6" }}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 24}
       >
-        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-          <View style={{ flex: 1, padding: 24, justifyContent: "center" }}>
-            <Text
-              style={{
-                fontSize: 42,
-                fontWeight: "900",
-                color: "#111827",
-                textAlign: "center",
-              }}
-            >
-              🍓
-            </Text>
-
-            <Text
-              style={{
-                marginTop: 16,
-                fontSize: 34,
-                fontWeight: "900",
-                color: "#111827",
-                textAlign: "center",
-              }}
-            >
-              Login to Berries
-            </Text>
-
-            <Text
-              style={{
-                marginTop: 8,
-                fontSize: 16,
-                color: "#6b7280",
-                textAlign: "center",
-              }}
-            >
-              Enter the mall through the main gate.
-            </Text>
-
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              paddingHorizontal: 20,
+              paddingVertical: 24,
+            }}
+            showsVerticalScrollIndicator={false}
+          >
             <View
               style={{
-                marginTop: 28,
-                backgroundColor: "#ffffff",
-                borderRadius: 24,
-                padding: 18,
+                backgroundColor: "#fff",
+                borderRadius: 28,
+                padding: 22,
                 borderWidth: 1,
                 borderColor: "#e5e7eb",
               }}
             >
               <Text
                 style={{
-                  fontSize: 14,
+                  fontSize: 34,
+                  fontWeight: "900",
+                  color: "#111827",
+                  marginBottom: 8,
+                }}
+              >
+                Log In
+              </Text>
+
+              <Text
+                style={{
+                  color: "#6b7280",
+                  fontSize: 16,
+                  lineHeight: 22,
+                  marginBottom: 24,
+                }}
+              >
+                Log in to continue into Berries.
+              </Text>
+
+              <Text
+                style={{
+                  fontSize: 16,
                   fontWeight: "800",
                   color: "#111827",
                   marginBottom: 8,
@@ -113,28 +133,28 @@ export default function LoginScreen() {
               <TextInput
                 value={email}
                 onChangeText={setEmail}
-                placeholder="you@example.com"
+                placeholder="Enter email"
                 placeholderTextColor="#9ca3af"
                 autoCapitalize="none"
                 keyboardType="email-address"
                 style={{
                   borderWidth: 1,
-                  borderColor: "#e5e7eb",
-                  borderRadius: 16,
-                  paddingHorizontal: 14,
-                  paddingVertical: 14,
-                  fontSize: 16,
-                  color: "#111827",
+                  borderColor: "#d1d5db",
+                  borderRadius: 18,
+                  paddingHorizontal: 16,
+                  paddingVertical: 18,
+                  marginBottom: 18,
                   backgroundColor: "#fff",
+                  fontSize: 18,
+                  color: "#111827",
                 }}
               />
 
               <Text
                 style={{
-                  fontSize: 14,
+                  fontSize: 16,
                   fontWeight: "800",
                   color: "#111827",
-                  marginTop: 16,
                   marginBottom: 8,
                 }}
               >
@@ -147,71 +167,70 @@ export default function LoginScreen() {
                 placeholder="Enter password"
                 placeholderTextColor="#9ca3af"
                 secureTextEntry
+                onSubmitEditing={signIn}
                 style={{
                   borderWidth: 1,
-                  borderColor: "#e5e7eb",
-                  borderRadius: 16,
-                  paddingHorizontal: 14,
-                  paddingVertical: 14,
-                  fontSize: 16,
-                  color: "#111827",
+                  borderColor: "#d1d5db",
+                  borderRadius: 18,
+                  paddingHorizontal: 16,
+                  paddingVertical: 18,
+                  marginBottom: 22,
                   backgroundColor: "#fff",
+                  fontSize: 18,
+                  color: "#111827",
                 }}
               />
 
               <Pressable
-                onPress={onLogin}
+                onPress={signIn}
                 disabled={loading}
                 style={{
-                  marginTop: 20,
-                  backgroundColor: "#081633",
-                  borderRadius: 18,
-                  paddingVertical: 16,
+                  backgroundColor: "#081534",
+                  paddingVertical: 18,
+                  borderRadius: 20,
                   alignItems: "center",
-                  justifyContent: "center",
                   opacity: loading ? 0.7 : 1,
                 }}
               >
                 {loading ? (
-                  <ActivityIndicator color="#ffffff" />
+                  <ActivityIndicator color="#fff" />
                 ) : (
                   <Text
                     style={{
-                      color: "#ffffff",
-                      fontSize: 16,
+                      color: "#fff",
                       fontWeight: "900",
+                      fontSize: 18,
                     }}
                   >
-                    Login
+                    Log In
                   </Text>
                 )}
               </Pressable>
 
               <Pressable
-                onPress={() => router.push("/auth/signup")}
+                onPress={() => router.replace("/auth/signup")}
                 style={{
                   marginTop: 14,
                   borderWidth: 1,
                   borderColor: "#d1d5db",
-                  borderRadius: 18,
-                  paddingVertical: 15,
+                  borderRadius: 20,
+                  paddingVertical: 18,
                   alignItems: "center",
-                  justifyContent: "center",
                   backgroundColor: "#fff",
                 }}
               >
                 <Text
                   style={{
                     color: "#111827",
-                    fontSize: 15,
-                    fontWeight: "800",
+                    fontWeight: "900",
+                    fontSize: 16,
                   }}
                 >
-                  Create Account
+                  Create New Account
                 </Text>
               </Pressable>
             </View>
-          </View>
+          </ScrollView>
         </TouchableWithoutFeedback>
       </KeyboardAvoidingView>
     </SafeAreaView>
