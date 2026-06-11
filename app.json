@@ -21,9 +21,6 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.anonymous.berrieswork",
-      "config": {
-        "googleMapsApiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
-      },
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Allow Berries Work to verify your clock-in and clock-out location.",
         "NSCameraUsageDescription": "Allow Berries Work to take a selfie for clock-in and clock-out proof.",
