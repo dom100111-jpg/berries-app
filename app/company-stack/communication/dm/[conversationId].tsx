@@ -22,15 +22,8 @@ import * as Clipboard from "expo-clipboard";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
+import { Audio } from "expo-av";
 import { useVideoPlayer, VideoView } from "expo-video";
-import {
-  AudioModule,
-  RecordingPresets,
-  setAudioModeAsync,
-  useAudioPlayer,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
 import { supabase } from "../../../../src/lib/supabase";
 import ConversationHelper, {
   PickedMedia,
@@ -233,7 +226,6 @@ function getPublicAvatarUrl(value?: string | null) {
   const { data } = supabase.storage.from("avatars").getPublicUrl(cleanPath);
   return data?.publicUrl || "";
 }
-
 function DateDivider({ label }: { label: string }) {
   return (
     <View style={styles.dateDividerWrap}>
@@ -299,12 +291,29 @@ async function resolveAttachmentUrl(attachment?: AttachmentRow | null) {
 
 async function switchToPlaybackMode() {
   try {
-    await setAudioModeAsync({
-      allowsRecording: false,
-      playsInSilentMode: true,
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
     });
   } catch (error) {
     console.log("AUDIO PLAYBACK MODE ERROR", error);
+  }
+}
+
+async function switchToRecordingMode() {
+  try {
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: true,
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
+    });
+  } catch (error) {
+    console.log("AUDIO RECORDING MODE ERROR", error);
   }
 }
 
@@ -434,7 +443,6 @@ function ImageAttachmentView({
     </>
   );
 }
-
 function VideoAttachmentView({
   attachment,
   mine,
@@ -576,6 +584,7 @@ function VideoAttachmentView({
     </>
   );
 }
+
 function AudioAttachmentView({
   attachment,
   mine,
@@ -585,31 +594,57 @@ function AudioAttachmentView({
 }) {
   const { uri, loading } = useResolvedAttachmentUrl(attachment);
   const [playing, setPlaying] = useState(false);
+  const soundRef = useRef<Audio.Sound | null>(null);
   const fileName = attachment?.file_name || "Voice note";
 
-  const player = useAudioPlayer(uri || null);
+  const togglePlayback = async () => {
+    try {
+      if (!uri) {
+        Alert.alert("Audio unavailable", "This audio could not be opened.");
+        return;
+      }
 
- const togglePlayback = async () => {
-  try {
-    if (!uri) {
-      Alert.alert("Audio unavailable", "This audio could not be opened.");
-      return;
-    }
+      await switchToPlaybackMode();
 
-    await switchToPlaybackMode();
+      if (playing && soundRef.current) {
+        await soundRef.current.pauseAsync();
+        setPlaying(false);
+        return;
+      }
 
-    if (playing) {
-      player.pause();
-      setPlaying(false);
-    } else {
-      player.play();
+      if (!soundRef.current) {
+        const { sound } = await Audio.Sound.createAsync(
+          { uri },
+          { shouldPlay: false }
+        );
+
+        sound.setOnPlaybackStatusUpdate((status) => {
+          if (!status.isLoaded) return;
+          if (status.didJustFinish) {
+            setPlaying(false);
+            sound.setPositionAsync(0).catch(() => {});
+          }
+        });
+
+        soundRef.current = sound;
+      }
+
+      await soundRef.current.playAsync();
       setPlaying(true);
+    } catch (error: any) {
+      console.log("AUDIO PLAY ERROR", error);
+      Alert.alert("Audio failed", error?.message || "Could not play audio.");
     }
-  } catch (error: any) {
-    console.log("AUDIO PLAY ERROR", error);
-    Alert.alert("Audio failed", error?.message || "Could not play audio.");
-  }
-};
+  };
+
+  useEffect(() => {
+    return () => {
+      if (soundRef.current) {
+        soundRef.current.unloadAsync().catch(() => {});
+        soundRef.current = null;
+      }
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -770,11 +805,6 @@ function Bubble({
                       onPress={async () => {
                         try {
                           const localUri = await downloadAttachmentToLocalFile(attachment, "pdf");
-                          console.log("DOCUMENT DEBUG", {
-                            file_name: attachment?.file_name,
-                            localUri,
-                            public_url: attachment?.public_url,
-                          });
 
                           if (localUri) {
                             await Linking.openURL(localUri);
@@ -845,7 +875,6 @@ function Bubble({
     </View>
   );
 }
-
 export default function DirectMessageConversationScreen() {
   const params = useLocalSearchParams<{ conversationId?: string | string[] }>();
   const conversationId = Array.isArray(params.conversationId)
@@ -854,10 +883,12 @@ export default function DirectMessageConversationScreen() {
 
   const listRef = useRef<FlatList<any> | null>(null);
   const channelRef = useRef<any>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [errorText, setErrorText] = useState("");
 
   const [currentUserId, setCurrentUserId] = useState("");
@@ -874,9 +905,6 @@ export default function DirectMessageConversationScreen() {
   const [messageTranslations, setMessageTranslations] = useState<Record<string, string>>({});
   const [translatingMessageId, setTranslatingMessageId] = useState("");
   const [replyingTo, setReplyingTo] = useState<MessageWithAttachment | null>(null);
-
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(audioRecorder);
 
   const canPost = useMemo(() => {
     if (conversation?.is_locked) return false;
@@ -1068,6 +1096,15 @@ export default function DirectMessageConversationScreen() {
     return () => clearTimeout(timer);
   }, [messages]);
 
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+        recordingRef.current = null;
+      }
+    };
+  }, []);
+
   const translateText = useCallback(async (text: string, toLang: string) => {
     const cleanText = String(text || "").trim();
     if (!cleanText) return "";
@@ -1105,24 +1142,6 @@ export default function DirectMessageConversationScreen() {
     }
 
     return String(parsed?.translated || "").trim();
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const permission = await AudioModule.requestRecordingPermissionsAsync();
-        if (!permission.granted) {
-          Alert.alert("Permission needed", "Please allow microphone access first.");
-        }
-
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          allowsRecording: true,
-        });
-      } catch (error: any) {
-        console.log("audio init error:", error?.message || error);
-      }
-    })();
   }, []);
 
   const sendTextMessage = useCallback(
@@ -1183,201 +1202,218 @@ export default function DirectMessageConversationScreen() {
     [conversationId, currentUserId, membership?.company_id, canPost, replyingTo]
   );
 
-const handlePickMedia = useCallback(
-  async (media: PickedMedia) => {
-    try {
-      if (!conversationId || !currentUserId || !membership?.company_id) return;
+  const handlePickMedia = useCallback(
+    async (media: PickedMedia) => {
+      try {
+        if (!conversationId || !currentUserId || !membership?.company_id) return;
 
-      if (!canPost) {
-        Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
-        return;
-      }
-
-      setUploadingMedia(true);
-
-      const cleanName =
-        String(media.name || "").trim() || `${media.kind}-${Date.now()}`;
-
-      const safeName = cleanName.replace(/[^\w.\-]+/g, "_");
-
-      const path = `company-chat/${conversationId}/${currentUserId}/${Date.now()}-${safeName}`;
-
-      const base64 = await FileSystemLegacy.readAsStringAsync(media.uri, {
-        encoding: FileSystemLegacy.EncodingType.Base64,
-      });
-
-      if (!base64) {
-        throw new Error("Empty base64 file data.");
-      }
-
-      const arrayBuffer = decode(base64);
-
-      const contentType =
-        media.mimeType ||
-        (media.kind === "photo"
-          ? "image/jpeg"
-          : media.kind === "video"
-          ? "video/mp4"
-          : media.kind === "audio"
-          ? "audio/m4a"
-          : "application/octet-stream");
-
-      const { error: uploadError } = await supabase.storage
-        .from("chat-media")
-        .upload(path, arrayBuffer, {
-          contentType,
-          upsert: false,
-        });
-
-      if (uploadError) throw uploadError;
-
-      const { data: publicData } = supabase.storage
-        .from("chat-media")
-        .getPublicUrl(path);
-
-      const mediaUrl = publicData?.publicUrl || "";
-
-      const messageKind =
-        media.kind === "photo"
-          ? "image"
-          : media.kind === "document"
-          ? "file"
-          : media.kind === "audio"
-          ? "audio"
-          : "video";
-
-      const bodyValue =
-        media.kind === "document" || media.kind === "audio"
-          ? safeName
-          : null;
-
-      const { data: insertedMessage, error: insertMessageError } = await supabase
-        .from("work_messages")
-        .insert({
-          conversation_id: conversationId,
-          company_id: membership.company_id,
-          sender_user_id: currentUserId,
-          parent_message_id: replyingTo?.id || null,
-          body: bodyValue,
-          message_kind: messageKind,
-        })
-        .select(
-          "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
-        )
-        .single();
-
-      if (insertMessageError) throw insertMessageError;
-
-      const { data: insertedAttachment, error: attachmentError } = await supabase
-        .from("work_message_attachments")
-        .insert({
-          message_id: insertedMessage.id,
-          conversation_id: conversationId,
-          company_id: membership.company_id,
-          attachment_kind: media.kind,
-          file_name: safeName,
-          mime_type: contentType,
-          storage_bucket: "chat-media",
-          storage_path: path,
-          public_url: mediaUrl || null,
-        })
-        .select(
-          "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
-        )
-        .single();
-
-      if (attachmentError) throw attachmentError;
-
-      console.log("UPLOAD DEBUG COMPLETE", {
-        path,
-        mediaUri: media.uri,
-        mimeType: contentType,
-        insertedMessage,
-        insertedAttachment,
-      });
-
-      setMessages((prev) => {
-        if (prev.some((item) => item.id === insertedMessage.id)) return prev;
-
-        return [
-          ...prev,
-          {
-            ...(insertedMessage as MessageRow),
-            attachment: (insertedAttachment as AttachmentRow) || null,
-          },
-        ];
-      });
-
-      await supabase
-        .from("work_conversations")
-        .update({ updated_at: new Date().toISOString() })
-        .eq("id", conversationId);
-
-      setReplyingTo(null);
-    } catch (error: any) {
-      console.log("UPLOAD DEBUG ERROR", error);
-      Alert.alert("Upload failed", error?.message || "Could not send media.");
-    } finally {
-      setUploadingMedia(false);
-    }
-  },
-  [conversationId, currentUserId, membership?.company_id, canPost, replyingTo]
-);
-
-  const handleAudioPress = useCallback(async () => {
-    try {
-      if (!conversationId || !currentUserId || !membership?.company_id) return;
-
-      if (!canPost) {
-        Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
-        return;
-      }
-
-      if (recorderState.isRecording) {
-        await audioRecorder.stop();
-        await setAudioModeAsync({
-  allowsRecording: false,
-  playsInSilentMode: true,
-});
-
-        const uri = audioRecorder.uri;
-        if (!uri) {
-          Alert.alert("Audio failed", "No audio file was created.");
+        if (!canPost) {
+          Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
           return;
         }
 
-        const fileName = `voice-${Date.now()}.m4a`;
+        setUploadingMedia(true);
+
+        const cleanName =
+          String(media.name || "").trim() || `${media.kind}-${Date.now()}`;
+
+        const safeName = cleanName.replace(/[^\w.\-]+/g, "_");
+
+        const path = `company-chat/${conversationId}/${currentUserId}/${Date.now()}-${safeName}`;
+
+        const base64 = await FileSystemLegacy.readAsStringAsync(media.uri, {
+          encoding: FileSystemLegacy.EncodingType.Base64,
+        });
+
+        if (!base64) {
+          throw new Error("Empty base64 file data.");
+        }
+
+        const arrayBuffer = decode(base64);
+
+        const contentType =
+          media.mimeType ||
+          (media.kind === "photo"
+            ? "image/jpeg"
+            : media.kind === "video"
+            ? "video/mp4"
+            : media.kind === "audio"
+            ? "audio/m4a"
+            : "application/octet-stream");
+
+        const { error: uploadError } = await supabase.storage
+          .from("chat-media")
+          .upload(path, arrayBuffer, {
+            contentType,
+            upsert: false,
+          });
+
+        if (uploadError) throw uploadError;
+
+        const { data: publicData } = supabase.storage
+          .from("chat-media")
+          .getPublicUrl(path);
+
+        const mediaUrl = publicData?.publicUrl || "";
+
+        const messageKind =
+          media.kind === "photo"
+            ? "image"
+            : media.kind === "document"
+            ? "file"
+            : media.kind === "audio"
+            ? "audio"
+            : "video";
+
+        const bodyValue =
+          media.kind === "document" || media.kind === "audio"
+            ? safeName
+            : null;
+
+        const { data: insertedMessage, error: insertMessageError } = await supabase
+          .from("work_messages")
+          .insert({
+            conversation_id: conversationId,
+            company_id: membership.company_id,
+            sender_user_id: currentUserId,
+            parent_message_id: replyingTo?.id || null,
+            body: bodyValue,
+            message_kind: messageKind,
+          })
+          .select(
+            "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
+          )
+          .single();
+
+        if (insertMessageError) throw insertMessageError;
+
+        const { data: insertedAttachment, error: attachmentError } = await supabase
+          .from("work_message_attachments")
+          .insert({
+            message_id: insertedMessage.id,
+            conversation_id: conversationId,
+            company_id: membership.company_id,
+            attachment_kind: media.kind,
+            file_name: safeName,
+            mime_type: contentType,
+            storage_bucket: "chat-media",
+            storage_path: path,
+            public_url: mediaUrl || null,
+          })
+          .select(
+            "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
+          )
+          .single();
+
+        if (attachmentError) throw attachmentError;
+
+        setMessages((prev) => {
+          if (prev.some((item) => item.id === insertedMessage.id)) return prev;
+
+          return [
+            ...prev,
+            {
+              ...(insertedMessage as MessageRow),
+              attachment: (insertedAttachment as AttachmentRow) || null,
+            },
+          ];
+        });
+
+        await supabase
+          .from("work_conversations")
+          .update({ updated_at: new Date().toISOString() })
+          .eq("id", conversationId);
+
+        setReplyingTo(null);
+      } catch (error: any) {
+        console.log("UPLOAD DEBUG ERROR", error);
+        Alert.alert("Upload failed", error?.message || "Could not send media.");
+      } finally {
+        setUploadingMedia(false);
+      }
+    },
+    [conversationId, currentUserId, membership?.company_id, canPost, replyingTo]
+  );
+    const handleAudioPress = useCallback(async () => {
+    try {
+      if (!conversationId || !currentUserId || !membership?.company_id) return;
+
+      if (!canPost) {
+        Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
+        return;
+      }
+
+      if (isRecordingAudio && recordingRef.current) {
+        setUploadingMedia(true);
+
+        const recording = recordingRef.current;
+        recordingRef.current = null;
+
+        await recording.stopAndUnloadAsync();
+        await switchToPlaybackMode();
+
+        const uri = recording.getURI();
+        setIsRecordingAudio(false);
+
+        if (!uri) {
+          throw new Error("Could not save the voice note.");
+        }
 
         await handlePickMedia({
           kind: "audio",
           uri,
-          name: fileName,
+          name: `voice-${Date.now()}.m4a`,
           mimeType: "audio/m4a",
         });
 
-        await audioRecorder.prepareToRecordAsync();
         return;
       }
-await setAudioModeAsync({
-  allowsRecording: true,
-  playsInSilentMode: true,
-});
-      await audioRecorder.prepareToRecordAsync();
-      await audioRecorder.record();
+
+      const permission = await Audio.requestPermissionsAsync();
+
+      if (!permission.granted) {
+        Alert.alert(
+          "Microphone permission needed",
+          "Please allow microphone access to record voice notes."
+        );
+        return;
+      }
+
+      await switchToRecordingMode();
+
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+
+      recordingRef.current = recording;
+      setIsRecordingAudio(true);
     } catch (error: any) {
       console.log("RECORD DEBUG ERROR", error);
+
+      try {
+        if (recordingRef.current) {
+          await recordingRef.current.stopAndUnloadAsync();
+          recordingRef.current = null;
+        }
+      } catch {}
+
+      setIsRecordingAudio(false);
+      await switchToPlaybackMode();
+
       Alert.alert("Audio failed", error?.message || "Could not record audio.");
+    } finally {
+      setUploadingMedia(false);
     }
   }, [
-    audioRecorder,
-    recorderState.isRecording,
     conversationId,
     currentUserId,
     membership?.company_id,
     canPost,
+    isRecordingAudio,
     handlePickMedia,
   ]);
-    const otherPersonId = useMemo(() => {
+
+  const otherPersonId = useMemo(() => {
     const ids = [
       membership?.manager_user_id,
       membership?.employee_user_id,
@@ -1691,7 +1727,9 @@ await setAudioModeAsync({
             />
 
             <View style={styles.helperLangRow}>
-              <Text style={styles.helperLangText}>{targetLangLabel}</Text>
+              <Text style={styles.helperLangText}>
+                {isRecordingAudio ? "Recording voice note..." : targetLangLabel}
+              </Text>
             </View>
 
             {sending || uploadingMedia ? (

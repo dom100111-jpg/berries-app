@@ -22,15 +22,8 @@ import * as Clipboard from "expo-clipboard";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
+import { Audio } from "expo-av";
 import { useVideoPlayer, VideoView } from "expo-video";
-import {
-  AudioModule,
-  RecordingPresets,
-  setAudioModeAsync,
-  useAudioPlayer,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
 import { supabase } from "../../../../src/lib/supabase";
 import ConversationHelper, {
   PickedMedia,
@@ -316,12 +309,29 @@ async function resolveAttachmentUrl(attachment?: AttachmentRow | null) {
 
 async function switchToPlaybackMode() {
   try {
-    await setAudioModeAsync({
-      allowsRecording: false,
-      playsInSilentMode: true,
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
     });
   } catch (error) {
     console.log("AUDIO PLAYBACK MODE ERROR", error);
+  }
+}
+
+async function switchToRecordingMode() {
+  try {
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: true,
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
+    });
+  } catch (error) {
+    console.log("AUDIO RECORDING MODE ERROR", error);
   }
 }
 
@@ -398,7 +408,6 @@ function isAudioAttachment(messageKind?: string | null, attachment?: AttachmentR
 
   return kind === "audio" || attachmentKind === "audio" || mime.startsWith("audio/");
 }
-
 function ImageAttachmentView({
   attachment,
   mine,
@@ -432,8 +441,6 @@ function ImageAttachmentView({
           source={{ uri }}
           style={[styles.imageAttachment, mine && styles.imageAttachmentMine]}
           resizeMode="cover"
-          onLoad={() => console.log("IMAGE REMOTE LOAD OK", uri)}
-          onError={(e) => console.log("IMAGE REMOTE LOAD ERROR", uri, e.nativeEvent)}
         />
       </Pressable>
 
@@ -443,8 +450,6 @@ function ImageAttachmentView({
             source={{ uri }}
             style={styles.viewerImage}
             resizeMode="contain"
-            onLoad={() => console.log("IMAGE FULL REMOTE LOAD OK", uri)}
-            onError={(e) => console.log("IMAGE FULL REMOTE LOAD ERROR", uri, e.nativeEvent)}
           />
         </Pressable>
       </Modal>
@@ -478,9 +483,7 @@ function VideoAttachmentView({
           time: 500,
         });
         if (mounted) setThumbnailUri(thumb);
-        console.log("VIDEO THUMB OK", thumb);
-      } catch (error) {
-        console.log("VIDEO THUMB ERROR", error);
+      } catch {
         if (mounted) setThumbnailUri("");
       }
     })();
@@ -500,10 +503,7 @@ function VideoAttachmentView({
 
   const handleInlinePlay = async () => {
     try {
-      if (!uri) {
-        Alert.alert("Video unavailable", "This video could not be opened.");
-        return;
-      }
+      if (!uri) return;
 
       if (playingInline) {
         inlinePlayer.pause();
@@ -513,9 +513,8 @@ function VideoAttachmentView({
         inlinePlayer.play();
         setPlayingInline(true);
       }
-    } catch (error: any) {
+    } catch (error) {
       console.log("VIDEO PLAY ERROR", error);
-      Alert.alert("Video failed", error?.message || "Could not play video.");
     }
   };
 
@@ -547,11 +546,7 @@ function VideoAttachmentView({
           />
         ) : thumbnailUri ? (
           <Pressable onPress={handleInlinePlay} style={{ flex: 1 }}>
-            <Image
-              source={{ uri: thumbnailUri }}
-              style={styles.videoAttachment}
-              resizeMode="cover"
-            />
+            <Image source={{ uri: thumbnailUri }} style={styles.videoAttachment} />
           </Pressable>
         ) : (
           <Pressable onPress={handleInlinePlay} style={[styles.videoAttachment, styles.mediaErrorBox]}>
@@ -563,20 +558,12 @@ function VideoAttachmentView({
           <Text style={styles.videoPlayBadgeText}>{playingInline ? "❚❚" : "▶"}</Text>
         </Pressable>
 
-        <Pressable
-          onPress={() => setFullscreenOpen(true)}
-          style={styles.videoFullscreenBadge}
-        >
+        <Pressable onPress={() => setFullscreenOpen(true)} style={styles.videoFullscreenBadge}>
           <Text style={styles.videoFullscreenBadgeText}>⛶</Text>
         </Pressable>
       </View>
 
-      <Modal
-        visible={fullscreenOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setFullscreenOpen(false)}
-      >
+      <Modal visible={fullscreenOpen} transparent animationType="fade">
         <View style={styles.viewerOverlay}>
           <Pressable style={styles.fullscreenCloseButton} onPress={() => setFullscreenOpen(false)}>
             <Text style={styles.fullscreenCloseButtonText}>✕</Text>
@@ -593,6 +580,7 @@ function VideoAttachmentView({
     </>
   );
 }
+
 function AudioAttachmentView({
   attachment,
   mine,
@@ -602,35 +590,44 @@ function AudioAttachmentView({
 }) {
   const { uri, loading } = useResolvedAttachmentUrl(attachment);
   const [playing, setPlaying] = useState(false);
-  const fileName = attachment?.file_name || "Voice note";
-
-  const player = useAudioPlayer(uri || null);
+  const soundRef = useRef<Audio.Sound | null>(null);
 
   const togglePlayback = async () => {
     try {
-      if (!uri) {
-        Alert.alert("Audio unavailable", "This audio could not be opened.");
-        return;
-      }
+      if (!uri) return;
 
       await switchToPlaybackMode();
 
-      if (playing) {
-        player.pause();
+      if (playing && soundRef.current) {
+        await soundRef.current.pauseAsync();
         setPlaying(false);
-      } else {
-        player.play();
-        setPlaying(true);
+        return;
       }
-    } catch (error: any) {
+
+      if (!soundRef.current) {
+        const { sound } = await Audio.Sound.createAsync({ uri });
+        soundRef.current = sound;
+      }
+
+      await soundRef.current.playAsync();
+      setPlaying(true);
+    } catch (error) {
       console.log("AUDIO PLAY ERROR", error);
-      Alert.alert("Audio failed", error?.message || "Could not play audio.");
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (soundRef.current) {
+        soundRef.current.unloadAsync();
+        soundRef.current = null;
+      }
+    };
+  }, []);
+
   if (loading) {
     return (
-      <View style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine, styles.mediaLoadingBoxSmall]}>
+      <View style={[styles.audioAttachmentWrap, styles.mediaLoadingBoxSmall]}>
         <ActivityIndicator color="#3556a8" />
       </View>
     );
@@ -638,44 +635,18 @@ function AudioAttachmentView({
 
   if (!uri) {
     return (
-      <View style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine]}>
-        <View style={styles.audioPlayCircle}>
-          <Text style={styles.audioPlayCircleText}>!</Text>
-        </View>
-
-        <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
-            {fileName}
-          </Text>
-          <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
-            Audio unavailable
-          </Text>
-        </View>
+      <View style={styles.audioAttachmentWrap}>
+        <Text>Audio unavailable</Text>
       </View>
     );
   }
 
   return (
-    <Pressable
-      onPress={togglePlayback}
-      style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine]}
-    >
-      <View style={styles.audioPlayCircle}>
-        <Text style={styles.audioPlayCircleText}>{playing ? "❚❚" : "▶"}</Text>
-      </View>
-
-      <View style={{ flex: 1 }}>
-        <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
-          {fileName}
-        </Text>
-        <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
-          Tap to {playing ? "pause" : "play"}
-        </Text>
-      </View>
+    <Pressable onPress={togglePlayback} style={styles.audioAttachmentWrap}>
+      <Text>{playing ? "Pause" : "Play"} Audio</Text>
     </Pressable>
   );
 }
-
 function Bubble({
   mine,
   senderName,
@@ -731,7 +702,7 @@ function Bubble({
           }).start();
         },
       }),
-    [mine, onReply]
+    [mine, onReply, translateX]
   );
 
   return (
@@ -837,21 +808,24 @@ function Bubble({
     </View>
   );
 }
-export default function ConversationChatScreen() {
-const params = useLocalSearchParams<{
-  conversationId?: string | string[];
-}>();
 
-const passedConversationId = Array.isArray(params.conversationId)
-  ? params.conversationId[0]
-  : params.conversationId;
+export default function ConversationChatScreen() {
+  const params = useLocalSearchParams<{
+    conversationId?: string | string[];
+  }>();
+
+  const passedConversationId = Array.isArray(params.conversationId)
+    ? params.conversationId[0]
+    : params.conversationId;
 
   const listRef = useRef<FlatList<any> | null>(null);
   const channelRef = useRef<any>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [errorText, setErrorText] = useState("");
 
   const [currentUserId, setCurrentUserId] = useState("");
@@ -871,9 +845,6 @@ const passedConversationId = Array.isArray(params.conversationId)
   const [translatingMessageId, setTranslatingMessageId] = useState("");
   const [replyingTo, setReplyingTo] = useState<MessageWithAttachment | null>(null);
 
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(audioRecorder);
-
   const canPost = useMemo(() => {
     if (conversation?.is_locked) return false;
     if (conversation?.is_archived) return false;
@@ -887,199 +858,200 @@ const passedConversationId = Array.isArray(params.conversationId)
     membership?.can_post,
   ]);
 
- const loadMessages = useCallback(
-  async (activeConversationId: string, companyId: string) => {
-    if (!activeConversationId) return;
+  const loadMessages = useCallback(
+    async (activeConversationId: string, companyId: string) => {
+      if (!activeConversationId) return;
 
-    const { data: messageRows, error: messageError } = await supabase
-      .from("work_messages")
-      .select(
-        "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
-      )
-      .eq("conversation_id", activeConversationId)
-      .eq("company_id", companyId)
-      .order("created_at", { ascending: true });
-
-    if (messageError) throw messageError;
-
-    const safeMessages = (messageRows as MessageRow[]) || [];
-    const messageIds = safeMessages.map((item) => item.id);
-
-    const attachmentsByMessageId: Record<string, AttachmentRow> = {};
-
-    if (messageIds.length > 0) {
-      const { data: attachmentRows, error: attachmentError } = await supabase
-        .from("work_message_attachments")
+      const { data: messageRows, error: messageError } = await supabase
+        .from("work_messages")
         .select(
-          "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
+          "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
         )
-        .in("message_id", messageIds)
-        .eq("conversation_id", activeConversationId);
+        .eq("conversation_id", activeConversationId)
+        .eq("company_id", companyId)
+        .order("created_at", { ascending: true });
 
-      if (attachmentError) throw attachmentError;
+      if (messageError) throw messageError;
 
-      for (const row of (attachmentRows as AttachmentRow[]) || []) {
-        if (!attachmentsByMessageId[row.message_id]) {
-          attachmentsByMessageId[row.message_id] = row;
+      const safeMessages = (messageRows as MessageRow[]) || [];
+      const messageIds = safeMessages.map((item) => item.id);
+
+      const attachmentsByMessageId: Record<string, AttachmentRow> = {};
+
+      if (messageIds.length > 0) {
+        const { data: attachmentRows, error: attachmentError } = await supabase
+          .from("work_message_attachments")
+          .select(
+            "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
+          )
+          .in("message_id", messageIds)
+          .eq("conversation_id", activeConversationId);
+
+        if (attachmentError) throw attachmentError;
+
+        for (const row of (attachmentRows as AttachmentRow[]) || []) {
+          if (!attachmentsByMessageId[row.message_id]) {
+            attachmentsByMessageId[row.message_id] = row;
+          }
         }
       }
-    }
 
-    const merged: MessageWithAttachment[] = safeMessages.map((msg) => ({
-      ...msg,
-      attachment: attachmentsByMessageId[msg.id] || null,
-    }));
+      const merged: MessageWithAttachment[] = safeMessages.map((msg) => ({
+        ...msg,
+        attachment: attachmentsByMessageId[msg.id] || null,
+      }));
 
-    setMessages(merged);
+      setMessages(merged);
 
-    // IMPORTANT:
-    // Load every sender profile found in the conversation messages
-    const senderIds = Array.from(
-      new Set(
-        safeMessages
-          .map((item) => String(item.sender_user_id || "").trim())
-          .filter(Boolean)
-      )
-    ) as string[];
+      const senderIds = Array.from(
+        new Set(
+          safeMessages
+            .map((item) => String(item.sender_user_id || "").trim())
+            .filter(Boolean)
+        )
+      ) as string[];
 
-    if (senderIds.length > 0) {
-      const missingSenderIds = senderIds.filter((id) => !profilesById[id]);
+      if (senderIds.length > 0) {
+        const missingSenderIds = senderIds.filter((id) => !profilesById[id]);
 
-      if (missingSenderIds.length > 0) {
-        const { data: senderProfiles, error: senderProfilesError } = await supabase
+        if (missingSenderIds.length > 0) {
+          const { data: senderProfiles, error: senderProfilesError } = await supabase
+            .from("profiles")
+            .select("id, full_name, avatar_url")
+            .in("id", senderIds);
+
+          if (senderProfilesError) throw senderProfilesError;
+
+          setProfilesById((prev) => {
+            const next = { ...prev };
+            for (const row of (senderProfiles as ProfileRow[]) || []) {
+              next[row.id] = row;
+            }
+            return next;
+          });
+        }
+      }
+    },
+    [profilesById]
+  );
+
+  const loadConversation = useCallback(async () => {
+    try {
+      setErrorText("");
+
+      if (!conversationId) {
+        setErrorText("Missing conversation id.");
+        setLoading(false);
+        return;
+      }
+
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+
+      const user = authData.user;
+      if (!user) {
+        router.replace("/auth/login");
+        return;
+      }
+
+      setCurrentUserId(user.id);
+
+      const { data: memberRow, error: memberError } = await supabase
+        .from("work_conversation_current_memberships")
+        .select("*")
+        .eq("conversation_id", conversationId)
+        .eq("user_id", user.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (memberError) throw memberError;
+
+      const safeMembership = (memberRow as MembershipRow | null) || null;
+      if (!safeMembership) {
+        setErrorText("You do not belong to this conversation.");
+        setLoading(false);
+        return;
+      }
+
+      setMembership(safeMembership);
+
+      const { data: convoRow, error: convoError } = await supabase
+        .from("work_conversations")
+        .select("*")
+        .eq("id", conversationId)
+        .limit(1)
+        .maybeSingle();
+
+      if (convoError) throw convoError;
+
+      const safeConversation = (convoRow as ConversationRow | null) || null;
+      setConversation(safeConversation);
+
+      const peopleIds = Array.from(
+        new Set(
+          [
+            safeMembership.manager_user_id,
+            safeMembership.employee_user_id,
+            safeConversation?.manager_user_id,
+            safeConversation?.employee_user_id,
+            user.id,
+          ].filter(Boolean)
+        )
+      ) as string[];
+
+      if (peopleIds.length > 0) {
+        const { data: profileRows, error: profileError } = await supabase
           .from("profiles")
           .select("id, full_name, avatar_url")
-          .in("id", senderIds);
+          .in("id", peopleIds);
 
-        if (senderProfilesError) throw senderProfilesError;
+        if (profileError) throw profileError;
+
+        const map: Record<string, ProfileRow> = {};
+        for (const row of (profileRows as ProfileRow[]) || []) {
+          map[row.id] = row;
+        }
+        setProfilesById(map);
+      } else {
+        setProfilesById({});
+      }
+
+      await loadMessages(conversationId, safeMembership.company_id);
+
+      const { data: memberRows } = await supabase
+        .from("work_conversation_members")
+        .select("user_id")
+        .eq("conversation_id", conversationId)
+        .eq("is_active", true);
+
+      const ids =
+        (memberRows || [])
+          .map((m: any) => m.user_id)
+          .filter(Boolean);
+
+      setMembers(ids);
+
+      if (ids.length > 0) {
+        const { data: profiles } = await supabase
+          .from("profiles")
+          .select("id, full_name, avatar_url")
+          .in("id", ids);
 
         setProfilesById((prev) => {
           const next = { ...prev };
-          for (const row of (senderProfiles as ProfileRow[]) || []) {
+          for (const row of profiles || []) {
             next[row.id] = row;
           }
           return next;
         });
       }
-    }
-  },
-  []
-);
-const loadConversation = useCallback(async () => {
-  try {
-    setErrorText("");
-
-    if (!conversationId) {
-      setErrorText("Missing conversation id.");
+    } catch (error: any) {
+      console.error("conversation load error:", error);
+      setErrorText(error?.message || "Failed to load conversation.");
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError) throw authError;
-
-    const user = authData.user;
-    if (!user) {
-      router.replace("/auth/login");
-      return;
-    }
-
-    setCurrentUserId(user.id);
-
-    const { data: memberRow, error: memberError } = await supabase
-      .from("work_conversation_current_memberships")
-      .select("*")
-      .eq("conversation_id", conversationId)
-      .eq("user_id", user.id)
-      .limit(1)
-      .maybeSingle();
-
-    if (memberError) throw memberError;
-
-    const safeMembership = (memberRow as MembershipRow | null) || null;
-    if (!safeMembership) {
-    setErrorText("You do not belong to this conversation.");
-      setLoading(false);
-      return;
-    }
-
-    setMembership(safeMembership);
-
-    const { data: convoRow, error: convoError } = await supabase
-      .from("work_conversations")
-      .select("*")
-      .eq("id", conversationId)
-      .limit(1)
-      .maybeSingle();
-
-    if (convoError) throw convoError;
-
-    const safeConversation = (convoRow as ConversationRow | null) || null;
-    setConversation(safeConversation);
-
-    const peopleIds = Array.from(
-      new Set(
-        [
-          safeMembership.manager_user_id,
-          safeMembership.employee_user_id,
-          safeConversation?.manager_user_id,
-          safeConversation?.employee_user_id,
-          user.id,
-        ].filter(Boolean)
-      )
-    ) as string[];
-
-    if (peopleIds.length > 0) {
-      const { data: profileRows, error: profileError } = await supabase
-        .from("profiles")
-        .select("id, full_name, avatar_url")
-        .in("id", peopleIds);
-
-      if (profileError) throw profileError;
-
-      const map: Record<string, ProfileRow> = {};
-      for (const row of (profileRows as ProfileRow[]) || []) {
-        map[row.id] = row;
-      }
-      setProfilesById(map);
-    } else {
-      setProfilesById({});
-    }
-
-    await loadMessages(conversationId, safeMembership.company_id);
-  } catch (error: any) {
-    console.error("conversation load error:", error);
-    setErrorText(error?.message || "Failed to load conversation.");
-  } finally {
-    setLoading(false);
-  }
-  const { data: memberRows } = await supabase
-  .from("work_conversation_members")
-  .select("user_id")
-  .eq("conversation_id", conversationId)
-  .eq("is_active", true);
-
-const ids =
-  (memberRows || [])
-    .map((m: any) => m.user_id)
-    .filter(Boolean);
-
-setMembers(ids);
-if (ids.length > 0) {
-  const { data: profiles } = await supabase
-    .from("profiles")
-    .select("id, full_name, avatar_url")
-    .in("id", ids);
-
-  setProfilesById((prev) => {
-    const next = { ...prev };
-    for (const row of profiles || []) {
-      next[row.id] = row;
-    }
-    return next;
-  });
-}
-}, [conversationId, loadMessages]);
+  }, [conversationId, loadMessages]);
 
   useEffect(() => {
     loadConversation();
@@ -1128,7 +1100,15 @@ if (ids.length > 0) {
     return () => clearTimeout(timer);
   }, [messages]);
 
-  const translateText = useCallback(async (text: string, toLang: string) => {
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+        recordingRef.current = null;
+      }
+    };
+  }, []);
+    const translateText = useCallback(async (text: string, toLang: string) => {
     const cleanText = String(text || "").trim();
     if (!cleanText) return "";
 
@@ -1165,24 +1145,6 @@ if (ids.length > 0) {
     }
 
     return String(parsed?.translated || "").trim();
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const permission = await AudioModule.requestRecordingPermissionsAsync();
-        if (!permission.granted) {
-          Alert.alert("Permission needed", "Please allow microphone access first.");
-        }
-
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          allowsRecording: true,
-        });
-      } catch (error: any) {
-        console.log("audio init error:", error?.message || error);
-      }
-    })();
   }, []);
 
   const sendTextMessage = useCallback(
@@ -1327,7 +1289,8 @@ if (ids.length > 0) {
           .single();
 
         if (insertMessageError) throw insertMessageError;
-                const { data: insertedAttachment, error: attachmentError } = await supabase
+
+        const { data: insertedAttachment, error: attachmentError } = await supabase
           .from("work_message_attachments")
           .insert({
             message_id: insertedMessage.id,
@@ -1346,14 +1309,6 @@ if (ids.length > 0) {
           .single();
 
         if (attachmentError) throw attachmentError;
-
-        console.log("REPORTING UPLOAD DEBUG COMPLETE", {
-          path,
-          mediaUri: media.uri,
-          mimeType: contentType,
-          insertedMessage,
-          insertedAttachment,
-        });
 
         setMessages((prev) => {
           if (prev.some((item) => item.id === insertedMessage.id)) return prev;
@@ -1392,50 +1347,73 @@ if (ids.length > 0) {
         return;
       }
 
-      if (recorderState.isRecording) {
-        await audioRecorder.stop();
-        await setAudioModeAsync({
-          allowsRecording: false,
-          playsInSilentMode: true,
-        });
+      if (isRecordingAudio && recordingRef.current) {
+        setUploadingMedia(true);
 
-        const uri = audioRecorder.uri;
+        const recording = recordingRef.current;
+        recordingRef.current = null;
+
+        await recording.stopAndUnloadAsync();
+        await switchToPlaybackMode();
+
+        const uri = recording.getURI();
+        setIsRecordingAudio(false);
+
         if (!uri) {
-          Alert.alert("Audio failed", "No audio file was created.");
-          return;
+          throw new Error("Could not save the voice note.");
         }
 
-        const fileName = `voice-${Date.now()}.m4a`;
-
         await handlePickMedia({
-          kind: "audio",
           uri,
-          name: fileName,
+          name: `voice-note-${Date.now()}.m4a`,
           mimeType: "audio/m4a",
+          kind: "audio",
         });
 
-        await audioRecorder.prepareToRecordAsync();
         return;
       }
 
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-      });
+      const permission = await Audio.requestPermissionsAsync();
 
-      await audioRecorder.prepareToRecordAsync();
-      await audioRecorder.record();
+      if (!permission.granted) {
+        Alert.alert(
+          "Microphone permission needed",
+          "Please allow microphone access to record voice notes."
+        );
+        return;
+      }
+
+      await switchToRecordingMode();
+
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+
+      recordingRef.current = recording;
+      setIsRecordingAudio(true);
     } catch (error: any) {
-      console.log("REPORTING RECORD DEBUG ERROR", error);
-      Alert.alert("Audio failed", error?.message || "Could not record audio.");
+      console.log("AUDIO RECORD ERROR", error);
+
+      try {
+        if (recordingRef.current) {
+          await recordingRef.current.stopAndUnloadAsync();
+          recordingRef.current = null;
+        }
+      } catch {}
+
+      setIsRecordingAudio(false);
+      await switchToPlaybackMode();
+
+      Alert.alert("Voice note failed", error?.message || "Could not record voice note.");
+    } finally {
+      setUploadingMedia(false);
     }
   }, [
-    audioRecorder,
-    recorderState.isRecording,
     conversationId,
     currentUserId,
     membership?.company_id,
     canPost,
+    isRecordingAudio,
     handlePickMedia,
   ]);
 
@@ -1456,20 +1434,20 @@ if (ids.length > 0) {
     currentUserId,
   ]);
 
-const otherPerson = useMemo(() => {
-  if (!otherPersonId) {
-    return {
-      name: "Conversation",
-      avatarUrl: "",
-    };
-  }
+  const otherPerson = useMemo(() => {
+    if (!otherPersonId) {
+      return {
+        name: "Conversation",
+        avatarUrl: "",
+      };
+    }
 
-  const row = profilesById[otherPersonId];
-  return {
-    name: row?.full_name || "Conversation",
-    avatarUrl: getPublicAvatarUrl(row?.avatar_url || ""),
-  };
-}, [otherPersonId, profilesById]);
+    const row = profilesById[otherPersonId];
+    return {
+      name: row?.full_name || "Conversation",
+      avatarUrl: getPublicAvatarUrl(row?.avatar_url || ""),
+    };
+  }, [otherPersonId, profilesById]);
 
   const targetLangLabel = useMemo(() => {
     return LANGUAGE_OPTIONS.find((item) => item.code === targetLang)?.label || targetLang;
@@ -1557,16 +1535,16 @@ const otherPerson = useMemo(() => {
       const msg = item.item as MessageWithAttachment;
       const mine = msg.sender_user_id === currentUserId;
 
-     const senderProfile = profilesById[msg.sender_user_id];
+      const senderProfile = profilesById[msg.sender_user_id];
 
-const senderName = mine
-  ? "You"
-  : String(senderProfile?.full_name || "").trim() ||
-    `Member ${String(msg.sender_user_id || "").slice(0, 4)}`;
+      const senderName = mine
+        ? "You"
+        : String(senderProfile?.full_name || "").trim() ||
+          `Member ${String(msg.sender_user_id || "").slice(0, 4)}`;
 
-const senderAvatarUrl = mine
-  ? null
-  : getPublicAvatarUrl(senderProfile?.avatar_url || "");
+      const senderAvatarUrl = mine
+        ? null
+        : getPublicAvatarUrl(senderProfile?.avatar_url || "");
 
       const repliedMessage = msg.parent_message_id ? messagesById[msg.parent_message_id] : null;
       const repliedPreview =
@@ -1597,7 +1575,6 @@ const senderAvatarUrl = mine
     [
       currentUserId,
       profilesById,
-      otherPerson.name,
       messageTranslations,
       translatingMessageId,
       handleTranslateMessage,
@@ -1611,13 +1588,12 @@ const senderAvatarUrl = mine
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.centerBox}>
           <ActivityIndicator color="#3556a8" />
-         <Text style={styles.loadingText}>Loading conversation...</Text>
+          <Text style={styles.loadingText}>Loading conversation...</Text>
         </View>
       </SafeAreaView>
     );
   }
-
-  return (
+    return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -1680,47 +1656,41 @@ const senderAvatarUrl = mine
 
           <View style={styles.stickyHeader}>
             <View style={styles.topBar}>
-              <Pressable
-  onPress={() => router.back()}
-  style={styles.topPill}
->
-  <Text style={styles.topPillText}>‹ Back</Text>
-</Pressable>
+              <Pressable onPress={() => router.back()} style={styles.topPill}>
+                <Text style={styles.topPillText}>‹ Back</Text>
+              </Pressable>
 
               <View style={styles.titleCenterWrap}>
-  <Text style={styles.topTitle}>
-    {conversation?.conversation_type === "company_group"
-      ? "Company Chat"
-      : conversation?.conversation_type === "company_announcement"
-      ? "Announcements"
-      : conversation?.conversation_type === "unit_group"
-      ? "Unit Chat"
-      : conversation?.conversation_type === "team_group"
-      ? "Team Chat"
-      : conversation?.conversation_type === "direct_message"
-      ? "Direct Message"
-      : conversation?.conversation_type === "reporting_thread"
-      ? "Reporting"
-      : "Chat"}
-  </Text>
+                <Text style={styles.topTitle}>
+                  {conversation?.conversation_type === "company_group"
+                    ? "Company Chat"
+                    : conversation?.conversation_type === "company_announcement"
+                    ? "Announcements"
+                    : conversation?.conversation_type === "unit_group"
+                    ? "Unit Chat"
+                    : conversation?.conversation_type === "team_group"
+                    ? "Team Chat"
+                    : conversation?.conversation_type === "direct_message"
+                    ? "Direct Message"
+                    : conversation?.conversation_type === "reporting_thread"
+                    ? "Reporting"
+                    : "Chat"}
+                </Text>
 
- <Text numberOfLines={1} style={styles.topInlineName}>
-  {conversation?.conversation_type === "team_group"
-    ? `${members.length} members`
-    : conversation?.conversation_type === "unit_group"
-    ? `${members.length} members`
-    : conversation?.conversation_type === "direct_message"
-    ? otherPerson.name
-    : conversation?.title?.trim() ||
-      conversation?.description?.trim() ||
-      "Conversation"}
-</Text>
-</View>
+                <Text numberOfLines={1} style={styles.topInlineName}>
+                  {conversation?.conversation_type === "team_group"
+                    ? `${members.length} members`
+                    : conversation?.conversation_type === "unit_group"
+                    ? `${members.length} members`
+                    : conversation?.conversation_type === "direct_message"
+                    ? otherPerson.name
+                    : conversation?.title?.trim() ||
+                      conversation?.description?.trim() ||
+                      "Conversation"}
+                </Text>
+              </View>
 
-              <Pressable
-                onPress={() => setShowLangPicker(true)}
-                style={styles.topPill}
-              >
+              <Pressable onPress={() => setShowLangPicker(true)} style={styles.topPill}>
                 <Text style={styles.topPillText}>🌐</Text>
               </Pressable>
             </View>
@@ -1783,7 +1753,9 @@ const senderAvatarUrl = mine
             />
 
             <View style={styles.helperLangRow}>
-              <Text style={styles.helperLangText}>{targetLangLabel}</Text>
+              <Text style={styles.helperLangText}>
+                {isRecordingAudio ? "Recording voice note..." : targetLangLabel}
+              </Text>
             </View>
 
             {sending || uploadingMedia ? (
@@ -1802,14 +1774,8 @@ const senderAvatarUrl = mine
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-  },
-  container: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-  },
+  safeArea: { flex: 1, backgroundColor: "#f7fbff" },
+  container: { flex: 1, backgroundColor: "#f7fbff" },
   centerBox: {
     flex: 1,
     alignItems: "center",
@@ -1821,7 +1787,6 @@ const styles = StyleSheet.create({
     color: "#64748b",
     fontWeight: "700",
   },
-
   stickyHeader: {
     paddingHorizontal: 14,
     paddingTop: 2,
@@ -1851,6 +1816,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "900",
   },
+  titleCenterWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    maxWidth: "58%",
+  },
+  topTitle: {
+    color: "#0f2048",
+    fontSize: 24,
+    fontWeight: "900",
+    marginRight: 8,
+  },
+  topInlineName: {
+    color: "#7183a8",
+    fontSize: 13,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
   langModalOverlay: {
     flex: 1,
     backgroundColor: "rgba(133, 164, 221, 0.14)",
@@ -1875,9 +1857,7 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     marginBottom: 10,
   },
-  langModalScrollContent: {
-    paddingBottom: 8,
-  },
+  langModalScrollContent: { paddingBottom: 8 },
   langModalOption: {
     flexDirection: "row",
     alignItems: "center",
@@ -1899,19 +1879,14 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
   },
-  langModalOptionTextActive: {
-    color: "#ffffff",
-  },
+  langModalOptionTextActive: { color: "#ffffff" },
   langModalOptionCode: {
     color: "#7b8ba6",
     fontSize: 11,
     fontWeight: "800",
     textTransform: "uppercase",
   },
-  langModalOptionCodeActive: {
-    color: "#dbeafe",
-  },
-
+  langModalOptionCodeActive: { color: "#dbeafe" },
   errorBox: {
     backgroundColor: "#fff2f2",
     borderWidth: 1,
@@ -1934,7 +1909,11 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     fontWeight: "600",
   },
-
+  listContent: {
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 6,
+  },
   dateDividerWrap: {
     flexDirection: "row",
     alignItems: "center",
@@ -1951,17 +1930,50 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
   },
-
-  messageWrap: {
-    maxWidth: "84%",
-  },
-  messageWrapMine: {
+  messageRow: { marginBottom: 12 },
+  messageRowMine: { alignItems: "flex-end" },
+  messageRowOther: { alignItems: "flex-start" },
+  swipeWrap: {
+    flexDirection: "row",
     alignItems: "flex-end",
+    maxWidth: "100%",
   },
-  messageWrapOther: {
-    alignItems: "flex-start",
+  swipeWrapMine: {
+    justifyContent: "flex-end",
+    alignSelf: "flex-end",
   },
-
+  swipeWrapOther: {
+    justifyContent: "flex-start",
+    alignSelf: "flex-start",
+  },
+  avatarMini: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "rgba(255,255,255,0.95)",
+    borderWidth: 1,
+    borderColor: "#d1e3ff",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 8,
+    marginBottom: 28,
+  },
+  avatarMiniImage: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    marginRight: 8,
+    marginBottom: 28,
+    backgroundColor: "#dbeafe",
+  },
+  avatarMiniText: {
+    color: "#4564aa",
+    fontSize: 10,
+    fontWeight: "900",
+  },
+  messageWrap: { maxWidth: "84%" },
+  messageWrapMine: { alignItems: "flex-end" },
+  messageWrapOther: { alignItems: "flex-start" },
   senderName: {
     color: "#5b72a8",
     fontSize: 11,
@@ -1969,7 +1981,47 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     marginLeft: 4,
   },
-
+  bubble: {
+    borderRadius: 22,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderWidth: 1,
+  },
+  bubbleMine: {
+    backgroundColor: "rgba(88, 140, 219, 0.16)",
+    borderColor: "rgba(93, 133, 206, 0.55)",
+    borderBottomRightRadius: 8,
+  },
+  bubbleOther: {
+    backgroundColor: "rgba(255,255,255,0.88)",
+    borderColor: "#d9e7fd",
+    borderBottomLeftRadius: 8,
+  },
+  bodyText: {
+    color: "#17325d",
+    fontSize: 14,
+    fontWeight: "700",
+    lineHeight: 21,
+  },
+  bodyTextMine: { color: "#16345f" },
+  replyPreviewBox: {
+    marginBottom: 8,
+    borderRadius: 12,
+    backgroundColor: "rgba(255,255,255,0.72)",
+    borderWidth: 1,
+    borderColor: "#d9e7fd",
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  replyPreviewBoxMine: {
+    backgroundColor: "rgba(255,255,255,0.58)",
+    borderColor: "rgba(133,164,221,0.65)",
+  },
+  replyPreviewText: {
+    color: "#6b7fa6",
+    fontSize: 11,
+    fontWeight: "800",
+  },
   imageAttachment: {
     width: 220,
     height: 220,
@@ -1977,10 +2029,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
     backgroundColor: "#eaf2ff",
   },
-  imageAttachmentMine: {
-    alignSelf: "flex-end",
-  },
-
+  imageAttachmentMine: { alignSelf: "flex-end" },
   videoAttachmentWrap: {
     width: 230,
     height: 220,
@@ -1990,9 +2039,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#dfe8fb",
     position: "relative",
   },
-  videoAttachmentWrapMine: {
-    alignSelf: "flex-end",
-  },
+  videoAttachmentWrapMine: { alignSelf: "flex-end" },
   videoAttachment: {
     width: "100%",
     height: "100%",
@@ -2029,7 +2076,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "900",
   },
-
   audioAttachmentWrap: {
     marginTop: 8,
     minWidth: 220,
@@ -2066,68 +2112,60 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
   },
-  audioAttachmentTitleMine: {
-    color: "#16345f",
-  },
+  audioAttachmentTitleMine: { color: "#16345f" },
   audioAttachmentSubtitle: {
     color: "#6c82a5",
     fontSize: 10,
     fontWeight: "700",
     marginTop: 2,
   },
-  audioAttachmentSubtitleMine: {
-    color: "#5f7397",
+  audioAttachmentSubtitleMine: { color: "#5f7397" },
+  mediaLoadingBox: {
+    alignItems: "center",
+    justifyContent: "center",
   },
-
-  bubble: {
-    borderRadius: 22,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    borderWidth: 1,
+  mediaLoadingBoxSmall: { justifyContent: "center" },
+  mediaErrorBox: {
+    alignItems: "center",
+    justifyContent: "center",
   },
-  bubbleMine: {
-    backgroundColor: "rgba(88, 140, 219, 0.16)",
-    borderColor: "rgba(93, 133, 206, 0.55)",
-    borderBottomRightRadius: 8,
-  },
-  bubbleOther: {
-    backgroundColor: "rgba(255,255,255,0.88)",
-    borderColor: "#d9e7fd",
-    borderBottomLeftRadius: 8,
-  },
-
-  replyPreviewBox: {
-    marginBottom: 8,
-    borderRadius: 12,
-    backgroundColor: "rgba(255,255,255,0.72)",
-    borderWidth: 1,
-    borderColor: "#d9e7fd",
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-  },
-  replyPreviewBoxMine: {
-    backgroundColor: "rgba(255,255,255,0.58)",
-    borderColor: "rgba(133,164,221,0.65)",
-  },
-  replyPreviewText: {
+  mediaErrorText: {
     color: "#6b7fa6",
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "800",
   },
-  replyPreviewTextMine: {
-    color: "#5f7397",
+  viewerOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.92)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 12,
   },
-
-  bodyText: {
-    color: "#17325d",
-    fontSize: 14,
-    fontWeight: "700",
-    lineHeight: 21,
+  viewerImage: {
+    width: "100%",
+    height: "100%",
   },
-  bodyTextMine: {
-    color: "#16345f",
+  fullscreenVideo: {
+    width: "100%",
+    height: "100%",
   },
-
+  fullscreenCloseButton: {
+    position: "absolute",
+    top: 48,
+    right: 20,
+    zIndex: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fullscreenCloseButtonText: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "900",
+  },
   translationBox: {
     marginTop: 8,
     backgroundColor: "rgba(255,255,255,0.72)",
@@ -2137,29 +2175,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#d9e7fd",
   },
-  translationBoxMine: {
-    backgroundColor: "rgba(255,255,255,0.54)",
-    borderColor: "rgba(133,164,221,0.65)",
-  },
-  translationLabel: {
-    color: "#2f855a",
-    fontSize: 10,
-    fontWeight: "900",
-    marginBottom: 4,
-  },
-  translationLabelMine: {
-    color: "#2f855a",
-  },
   translationText: {
     color: "#26456d",
     fontSize: 12,
     fontWeight: "700",
     lineHeight: 18,
   },
-  translationTextMine: {
-    color: "#234363",
-  },
-
   attachmentChip: {
     marginTop: 8,
     alignSelf: "flex-start",
@@ -2170,33 +2191,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  attachmentChipMine: {
-    backgroundColor: "rgba(255,255,255,0.64)",
-    borderColor: "rgba(124,156,214,0.65)",
-  },
   attachmentText: {
     color: "#2f4d8f",
     fontSize: 12,
     fontWeight: "800",
   },
-  attachmentTextMine: {
-    color: "#214379",
-  },
-
   metaRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     marginTop: 6,
   },
-  metaRowMine: {
-    justifyContent: "flex-end",
-  },
-  metaRowOther: {
-    justifyContent: "flex-start",
-    paddingLeft: 4,
-  },
-
   translateButton: {
     minWidth: 24,
     height: 24,
@@ -2205,39 +2210,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 8,
   },
-  translateButtonMine: {
-    backgroundColor: "rgba(62, 139, 93, 0.18)",
-    borderWidth: 1,
-    borderColor: "rgba(62, 139, 93, 0.35)",
-  },
-  translateButtonOther: {
-    backgroundColor: "rgba(239, 248, 242, 0.95)",
-    borderWidth: 1,
-    borderColor: "rgba(62, 139, 93, 0.28)",
-  },
-  translateButtonDisabled: {
-    opacity: 0.5,
-  },
   translateButtonText: {
     fontSize: 11,
     fontWeight: "900",
-  },
-  translateButtonTextMine: {
     color: "#2f855a",
   },
-  translateButtonTextOther: {
-    color: "#2f855a",
-  },
-
   timeText: {
     color: "#7c8ead",
     fontSize: 10,
     fontWeight: "800",
   },
-  timeTextMine: {
-    color: "#6c82a5",
-  },
-
   helperWrap: {
     borderTopWidth: 1,
     borderTopColor: "#d9e7fd",
@@ -2318,127 +2300,5 @@ const styles = StyleSheet.create({
     color: "#61748d",
     fontSize: 12,
     fontWeight: "700",
-  },
-
-  titleCenterWrap: {
-    flexDirection: "row",
-    alignItems: "center",
-    maxWidth: "58%",
-  },
-  topTitle: {
-    color: "#0f2048",
-    fontSize: 24,
-    fontWeight: "900",
-    marginRight: 8,
-  },
-  topInlineName: {
-    color: "#7183a8",
-    fontSize: 13,
-    fontWeight: "600",
-    flexShrink: 1,
-  },
-
-  listContent: {
-    paddingHorizontal: 14,
-    paddingTop: 2,
-    paddingBottom: 6,
-  },
-
-  messageRow: {
-    marginBottom: 12,
-  },
-  messageRowMine: {
-    alignItems: "flex-end",
-  },
-  messageRowOther: {
-    alignItems: "flex-start",
-  },
-  swipeWrap: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    maxWidth: "100%",
-  },
-  swipeWrapMine: {
-    justifyContent: "flex-end",
-    alignSelf: "flex-end",
-  },
-  swipeWrapOther: {
-    justifyContent: "flex-start",
-    alignSelf: "flex-start",
-  },
-
-  avatarMini: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: "rgba(255,255,255,0.95)",
-    borderWidth: 1,
-    borderColor: "#d1e3ff",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 8,
-    marginBottom: 28,
-  },
-  avatarMiniImage: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    marginRight: 8,
-    marginBottom: 28,
-    backgroundColor: "#dbeafe",
-  },
-  avatarMiniText: {
-    color: "#4564aa",
-    fontSize: 10,
-    fontWeight: "900",
-  },
-
-  mediaLoadingBox: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  mediaLoadingBoxSmall: {
-    justifyContent: "center",
-  },
-  mediaErrorBox: {
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  mediaErrorText: {
-    color: "#6b7fa6",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  viewerOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.92)",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 12,
-  },
-  viewerImage: {
-    width: "100%",
-    height: "100%",
-  },
-  fullscreenVideo: {
-    width: "100%",
-    height: "100%",
-  },
-  fullscreenCloseButton: {
-    position: "absolute",
-    top: 48,
-    right: 20,
-    zIndex: 10,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: "rgba(0,0,0,0.6)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fullscreenCloseButtonText: {
-    color: "#ffffff",
-    fontSize: 18,
-    fontWeight: "900",
   },
 });

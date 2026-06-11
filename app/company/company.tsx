@@ -369,7 +369,7 @@ export default function CompanyTabScreen() {
         ) : (
           <>
           <Pressable
-  onPress={() => router.replace("/appAuth/choose-space")}
+  onPress={() => router.replace("/auth/choose-space")}
   style={styles.backOnlyButton}
 >
   <Text style={styles.backOnlyText}>‹</Text>

@@ -19,7 +19,7 @@ import {
 } from "react-native";
 import MapView, { Marker, Polyline } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { supabase } from "../../src/lib/supabase";
+import { supabase } from "../../../src/lib/supabase";
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!;
@@ -76,7 +76,7 @@ const LANGUAGES: LangOption[] = [
 ];
 import ConversationHelper, {
   PickedMedia,
-} from "../../src/components/ConversationHelper";
+} from "../../../src/components/ConversationHelper";
 
 type ShipmentRow = {
   id: string;

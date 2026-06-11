@@ -12,7 +12,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-type SpaceKey = "company" | "buyer" | "seller" | "job_seeker" | "deliverer";
+type SpaceKey =
+  | "chat"
+  | "transport"
+  | "company"
+  | "buyer"
+  | "seller"
+  | "job_seeker"
+  | "deliverer";
 
 type SpaceOption = {
   key: SpaceKey;
@@ -21,6 +28,8 @@ type SpaceOption = {
 };
 
 const SPACE_OPTIONS: SpaceOption[] = [
+  { key: "chat", label: "Chat", icon: "💬" },
+  { key: "transport", label: "Transport", icon: "🚗" },
   { key: "company", label: "Enter Company", icon: "🏢" },
   { key: "buyer", label: "Buyer", icon: "🛍️" },
   { key: "seller", label: "Seller", icon: "🏪" },
@@ -93,7 +102,16 @@ export default function ChooseSpaceScreen() {
     return user;
   };
 
-  const openCompany = async () => {
+  const openChat = async () => {
+    setMenuOpen(false);
+    router.push("/company-stack/chat");
+  };
+
+  const openTransport = async () => {
+    setMenuOpen(false);
+    router.push("/company-stack/transport");
+  };
+    const openCompany = async () => {
     router.push("/auth/company-entry");
   };
 
@@ -189,8 +207,7 @@ export default function ChooseSpaceScreen() {
       setMenuOpen(false);
     }
   };
-
-  const openJobSeeker = async () => {
+    const openJobSeeker = async () => {
     try {
       setLoadingKey("job_seeker");
 
@@ -218,6 +235,16 @@ export default function ChooseSpaceScreen() {
   };
 
   const handleOpen = async (key: SpaceKey) => {
+    if (key === "chat") {
+      await openChat();
+      return;
+    }
+
+    if (key === "transport") {
+      await openTransport();
+      return;
+    }
+
     if (key === "company") {
       setMenuOpen(false);
       await openCompany();
@@ -295,8 +322,7 @@ export default function ChooseSpaceScreen() {
               <Text style={styles.dropdownArrow}>{menuOpen ? "▲" : "▼"}</Text>
             )}
           </Pressable>
-
-          {menuOpen ? (
+                    {menuOpen ? (
             <View style={styles.dropdownMenu}>
               {SPACE_OPTIONS.map((item) => (
                 <SpaceRow

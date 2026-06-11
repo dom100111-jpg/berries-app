@@ -13,6 +13,7 @@ import {
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
+import { Audio } from "expo-av";
 import { supabase } from "../lib/supabase";
 import * as Crypto from "expo-crypto";
 
@@ -85,20 +86,14 @@ const LANGUAGES: LangOption[] = [
 type ConversationHelperProps = {
   originalValue: string;
   onOriginalChange: (text: string) => void;
-
   translatedValue?: string;
   onTranslatedChange?: (text: string) => void;
-
   originalPlaceholder?: string;
   translatedPlaceholder?: string;
-
-  onSendOriginal?: (text: string) => void;
-  onSendTranslation?: (text: string) => void;
-
-  onPickMedia?: (media: PickedMedia) => void;
+  onSendOriginal?: (text: string) => void | Promise<void>;
+  onSendTranslation?: (text: string) => void | Promise<void>;
+  onPickMedia?: (media: PickedMedia) => void | Promise<void>;
   onPressEmoji?: () => void;
-  onPressAudio?: () => void;
-
   disabled?: boolean;
   initialTargetLang?: string;
   showTopControls?: boolean;
@@ -125,14 +120,10 @@ function ensureFileName(
   fallbackExt: string
 ) {
   const safe = String(preferredName || "").trim();
-  if (!safe) {
-    return `${fallbackPrefix}-${Date.now()}.${fallbackExt}`;
-  }
-
+  if (!safe) return `${fallbackPrefix}-${Date.now()}.${fallbackExt}`;
   if (safe.includes(".")) return safe;
   return `${safe}.${fallbackExt}`;
 }
-
 function normalizePhotoMimeType(mimeType?: string | null, name?: string | null) {
   const mime = String(mimeType || "").trim().toLowerCase();
   if (mime.startsWith("image/")) return mime;
@@ -171,6 +162,7 @@ function normalizeDocumentMimeType(mimeType?: string | null, name?: string | nul
 
 async function ensureReadableLocalUri(inputUri: string) {
   const sourceUri = String(inputUri || "").trim();
+
   if (!sourceUri) {
     throw new Error("No file uri was provided.");
   }
@@ -186,7 +178,8 @@ async function ensureReadableLocalUri(inputUri: string) {
     `${sourceUri}-${Date.now()}`
   );
 
-  const destinationUri = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}picked-${hash}.${extension}`;
+  const baseDirectory = FileSystem.cacheDirectory || FileSystem.documentDirectory;
+  const destinationUri = `${baseDirectory}picked-${hash}.${extension}`;
 
   await FileSystem.copyAsync({
     from: sourceUri,
@@ -194,6 +187,7 @@ async function ensureReadableLocalUri(inputUri: string) {
   });
 
   const copiedInfo = await FileSystem.getInfoAsync(destinationUri);
+
   if (!copiedInfo.exists || copiedInfo.isDirectory) {
     throw new Error("Could not prepare selected file.");
   }
@@ -218,6 +212,13 @@ export async function readUriAsBase64Safe(uri: string) {
   };
 }
 
+function formatRecordingTime(ms: number) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
 
 function SendButton({
   label,
@@ -240,7 +241,6 @@ function SendButton({
     </Pressable>
   );
 }
-
 function CameraOutline() {
   return (
     <View style={styles.cameraOutline}>
@@ -287,6 +287,19 @@ function MicOutline({ active = false }: { active?: boolean }) {
     </View>
   );
 }
+
+function RecordingWave() {
+  return (
+    <View style={styles.waveWrap}>
+      <View style={[styles.waveBar, styles.waveBarSmall]} />
+      <View style={[styles.waveBar, styles.waveBarMedium]} />
+      <View style={[styles.waveBar, styles.waveBarTall]} />
+      <View style={[styles.waveBar, styles.waveBarMedium]} />
+      <View style={[styles.waveBar, styles.waveBarSmall]} />
+    </View>
+  );
+}
+
 export default function ConversationHelper({
   originalValue,
   onOriginalChange,
@@ -298,7 +311,6 @@ export default function ConversationHelper({
   onSendTranslation,
   onPickMedia,
   onPressEmoji,
-  onPressAudio,
   disabled = false,
   initialTargetLang = "en",
   showTopControls = true,
@@ -308,14 +320,18 @@ export default function ConversationHelper({
 
   const [internalTranslatedValue, setInternalTranslatedValue] = useState("");
   const [translating, setTranslating] = useState(false);
-  const [audioActive, setAudioActive] = useState(false);
 
   const [showLangModal, setShowLangModal] = useState(false);
   const [showMediaModal, setShowMediaModal] = useState(false);
   const [langSearch, setLangSearch] = useState("");
   const [customLangCode, setCustomLangCode] = useState("");
 
+  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+  const [recordingMs, setRecordingMs] = useState(0);
+  const [sendingAudio, setSendingAudio] = useState(false);
+
   const translateDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordingTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const translatedText =
     translatedValue !== undefined ? translatedValue : internalTranslatedValue;
@@ -323,6 +339,10 @@ export default function ConversationHelper({
   const setTranslatedText = (text: string) => {
     if (onTranslatedChange) onTranslatedChange(text);
     else setInternalTranslatedValue(text);
+  };
+    const clearComposer = () => {
+    onOriginalChange("");
+    setTranslatedText("");
   };
 
   const targetLangLabel = useMemo(() => {
@@ -415,6 +435,12 @@ export default function ConversationHelper({
     };
   }, [originalValue, targetLang, translatorOn]);
 
+  useEffect(() => {
+    return () => {
+      if (recordingTimer.current) clearInterval(recordingTimer.current);
+    };
+  }, []);
+
   const chooseLanguage = (code: string) => {
     const safeCode = String(code || "").trim().toLowerCase();
     if (!safeCode) return;
@@ -430,26 +456,30 @@ export default function ConversationHelper({
     }
   };
 
-  const handleSendOriginal = () => {
+  const handleSendOriginal = async () => {
     const text = String(originalValue || "").trim();
     if (!text || disabled) return;
-    onSendOriginal?.(text);
+
+    await Promise.resolve(onSendOriginal?.(text));
+    clearComposer();
   };
 
-  const handleSendTranslation = () => {
+  const handleSendTranslation = async () => {
     const text = String(translatedText || "").trim();
     if (!text || disabled) return;
-    onSendTranslation?.(text);
+
+    await Promise.resolve(onSendTranslation?.(text));
+    clearComposer();
   };
 
-  const emitPickedMedia = (media: PickedMedia) => {
-    onPickMedia?.(media);
+  const emitPickedMedia = async (media: PickedMedia) => {
+    await Promise.resolve(onPickMedia?.(media));
     setShowMediaModal(false);
   };
-
-  const pickFromLibrary = async () => {
+    const pickFromLibrary = async () => {
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
       if (!permission.granted) {
         Alert.alert("Permission needed", "Please allow photo library access first.");
         return;
@@ -473,14 +503,13 @@ export default function ConversationHelper({
 
       const readableUri = await ensureReadableLocalUri(asset.uri);
 
-      emitPickedMedia({
+      await emitPickedMedia({
         kind: "photo",
         uri: readableUri,
         name: fileName,
         mimeType: normalizePhotoMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      console.log("PHOTO PICK ERROR", error);
       Alert.alert("Picker failed", error?.message || "Could not pick photo.");
     }
   };
@@ -488,6 +517,7 @@ export default function ConversationHelper({
   const takePhoto = async () => {
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
+
       if (!permission.granted) {
         Alert.alert("Permission needed", "Please allow camera access first.");
         return;
@@ -511,14 +541,13 @@ export default function ConversationHelper({
 
       const readableUri = await ensureReadableLocalUri(asset.uri);
 
-      emitPickedMedia({
+      await emitPickedMedia({
         kind: "photo",
         uri: readableUri,
         name: fileName,
         mimeType: normalizePhotoMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      console.log("CAMERA PHOTO ERROR", error);
       Alert.alert("Camera failed", error?.message || "Could not take photo.");
     }
   };
@@ -526,6 +555,7 @@ export default function ConversationHelper({
   const pickVideo = async () => {
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
       if (!permission.granted) {
         Alert.alert("Permission needed", "Please allow photo library access first.");
         return;
@@ -549,16 +579,13 @@ export default function ConversationHelper({
 
       const readableUri = await ensureReadableLocalUri(asset.uri);
 
-      console.log("VIDEO PICKED FROM IMAGE PICKER", asset);
-
-      emitPickedMedia({
+      await emitPickedMedia({
         kind: "video",
         uri: readableUri,
         name: fileName,
         mimeType: normalizeVideoMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      console.log("VIDEO PICK ERROR", error);
       Alert.alert("Picker failed", error?.message || "Could not pick video.");
     }
   };
@@ -566,6 +593,7 @@ export default function ConversationHelper({
   const takeVideo = async () => {
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
+
       if (!permission.granted) {
         Alert.alert("Permission needed", "Please allow camera access first.");
         return;
@@ -590,14 +618,13 @@ export default function ConversationHelper({
 
       const readableUri = await ensureReadableLocalUri(asset.uri);
 
-      emitPickedMedia({
+      await emitPickedMedia({
         kind: "video",
         uri: readableUri,
         name: fileName,
         mimeType: normalizeVideoMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      console.log("CAMERA VIDEO ERROR", error);
       Alert.alert("Camera failed", error?.message || "Could not take video.");
     }
   };
@@ -625,31 +652,132 @@ export default function ConversationHelper({
 
       const readableUri = await ensureReadableLocalUri(asset.uri);
 
-      emitPickedMedia({
+      await emitPickedMedia({
         kind: "document",
         uri: readableUri,
         name: fileName,
         mimeType: normalizeDocumentMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      console.log("DOCUMENT PICK ERROR", error);
       Alert.alert("Picker failed", error?.message || "Could not pick document.");
+    }
+  };
+    const startRecording = async () => {
+    try {
+      if (disabled || sendingAudio) return;
+
+      const permission = await Audio.requestPermissionsAsync();
+
+      if (!permission.granted) {
+        Alert.alert("Permission needed", "Please allow microphone access.");
+        return;
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+      });
+
+      const nextRecording = new Audio.Recording();
+
+      await nextRecording.prepareToRecordAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+
+      await nextRecording.startAsync();
+
+      setRecording(nextRecording);
+      setRecordingMs(0);
+
+      if (recordingTimer.current) clearInterval(recordingTimer.current);
+
+      recordingTimer.current = setInterval(() => {
+        setRecordingMs((prev) => prev + 1000);
+      }, 1000);
+    } catch (error: any) {
+      setRecording(null);
+      setRecordingMs(0);
+      Alert.alert("Recording failed", error?.message || "Could not start recording.");
+    }
+  };
+
+  const stopRecordingAndSend = async () => {
+    try {
+      if (!recording) return;
+
+      setSendingAudio(true);
+
+      if (recordingTimer.current) {
+        clearInterval(recordingTimer.current);
+        recordingTimer.current = null;
+      }
+
+      await recording.stopAndUnloadAsync();
+
+      const uri = recording.getURI();
+
+      setRecording(null);
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      });
+
+      if (!uri) {
+        Alert.alert("Audio failed", "Could not save this recording.");
+        return;
+      }
+
+      const readableUri = await ensureReadableLocalUri(uri);
+
+      await emitPickedMedia({
+        kind: "audio",
+        uri: readableUri,
+        name: `voice-note-${Date.now()}.m4a`,
+        mimeType: "audio/m4a",
+      });
+
+      setRecordingMs(0);
+    } catch (error: any) {
+      Alert.alert("Audio failed", error?.message || "Could not send voice note.");
+    } finally {
+      setSendingAudio(false);
+    }
+  };
+
+  const cancelRecording = async () => {
+    try {
+      if (recordingTimer.current) {
+        clearInterval(recordingTimer.current);
+        recordingTimer.current = null;
+      }
+
+      if (recording) {
+        await recording.stopAndUnloadAsync();
+      }
+
+      setRecording(null);
+      setRecordingMs(0);
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+      });
+    } catch {
+      setRecording(null);
+      setRecordingMs(0);
     }
   };
 
   const handlePressAudio = async () => {
-    try {
-      setAudioActive((prev) => !prev);
-      if (onPressAudio) {
-        await Promise.resolve(onPressAudio());
-        return;
-      }
-
-      Alert.alert("Audio", "Audio button is connected. Add onPressAudio from the screen to record.");
-    } catch (error: any) {
-      setAudioActive(false);
-      Alert.alert("Audio failed", error?.message || "Could not use audio.");
+    if (recording) {
+      await stopRecordingAndSend();
+      return;
     }
+
+    await startRecording();
   };
     return (
     <View style={styles.wrapper}>
@@ -755,6 +883,29 @@ export default function ConversationHelper({
         </Pressable>
       </Modal>
 
+      {recording ? (
+        <View style={styles.recordingBanner}>
+          <View style={styles.recordingDot} />
+
+          <View style={styles.recordingTextWrap}>
+            <Text style={styles.recordingTitle}>Recording voice note</Text>
+            <Text style={styles.recordingTime}>
+              {formatRecordingTime(recordingMs)}
+            </Text>
+          </View>
+
+          <RecordingWave />
+
+          <Pressable
+            onPress={cancelRecording}
+            style={styles.cancelRecordingButton}
+            hitSlop={8}
+          >
+            <Text style={styles.cancelRecordingText}>Cancel</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {showTopControls ? (
         <View style={styles.topRow}>
           <Pressable
@@ -780,11 +931,28 @@ export default function ConversationHelper({
 
           <Pressable
             onPress={handlePressAudio}
-            style={[styles.audioTopButton, audioActive && styles.audioTopButtonActive]}
+            disabled={disabled || sendingAudio}
+            style={[
+              styles.audioTopButton,
+              recording && styles.audioTopButtonActive,
+              sendingAudio && styles.audioTopButtonDisabled,
+            ]}
             hitSlop={8}
           >
-            <MicOutline active={audioActive} />
+            <MicOutline active={!!recording} />
           </Pressable>
+
+          {recording ? (
+            <Pressable
+              onPress={stopRecordingAndSend}
+              disabled={sendingAudio}
+              style={styles.stopRecordingButton}
+            >
+              <Text style={styles.stopRecordingText}>
+                {sendingAudio ? "Sending..." : "Send voice"}
+              </Text>
+            </Pressable>
+          ) : null}
 
           {translating ? (
             <View style={styles.loadingWrap}>
@@ -811,7 +979,7 @@ export default function ConversationHelper({
               placeholder={originalPlaceholder}
               placeholderTextColor="#6f8376"
               multiline
-              editable={!disabled}
+              editable={!disabled && !recording}
               style={styles.originalInput}
               textAlignVertical="center"
             />
@@ -832,12 +1000,13 @@ export default function ConversationHelper({
           <View style={styles.rightButtons}>
             <SendButton
               onPress={handleSendOriginal}
-              disabled={disabled || !String(originalValue || "").trim()}
+              disabled={disabled || !!recording || !String(originalValue || "").trim()}
             />
+
             <SendButton
               label="T"
               onPress={handleSendTranslation}
-              disabled={disabled || !String(translatedText || "").trim()}
+              disabled={disabled || !!recording || !String(translatedText || "").trim()}
             />
           </View>
         </View>
@@ -853,7 +1022,6 @@ export default function ConversationHelper({
     </View>
   );
 }
-
 const styles = StyleSheet.create({
   wrapper: {
     width: "100%",
@@ -871,6 +1039,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     backgroundColor: "transparent",
   },
+
   topPill: {
     backgroundColor: "rgba(255,255,255,0.72)",
     borderWidth: 1,
@@ -879,15 +1048,18 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 10,
   },
+
   topPillActive: {
     backgroundColor: "#2f855a",
     borderColor: "#2f855a",
   },
+
   topPillText: {
     color: "#1f2937",
     fontWeight: "800",
     fontSize: 11,
   },
+
   topPillTextActive: {
     color: "#ffffff",
   },
@@ -900,12 +1072,104 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
     borderRadius: 13,
   },
+
   audioTopButtonActive: {
-    backgroundColor: "rgba(47,133,90,0.10)",
+    backgroundColor: "rgba(220,38,38,0.12)",
   },
+
+  audioTopButtonDisabled: {
+    opacity: 0.45,
+  },
+
+  stopRecordingButton: {
+    backgroundColor: "#dc2626",
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+
+  stopRecordingText: {
+    color: "#ffffff",
+    fontSize: 10,
+    fontWeight: "900",
+  },
+
   loadingWrap: {
     marginLeft: "auto",
     paddingRight: 4,
+  },
+
+  recordingBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "rgba(254,226,226,0.95)",
+    borderWidth: 1,
+    borderColor: "rgba(248,113,113,0.45)",
+    borderRadius: 16,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 6,
+  },
+
+  recordingDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#dc2626",
+  },
+
+  recordingTextWrap: {
+    flex: 1,
+  },
+
+  recordingTitle: {
+    color: "#991b1b",
+    fontSize: 11,
+    fontWeight: "900",
+  },
+
+  recordingTime: {
+    color: "#7f1d1d",
+    fontSize: 10,
+    fontWeight: "800",
+    marginTop: 1,
+  },
+
+  waveWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    height: 22,
+  },
+
+  waveBar: {
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: "#dc2626",
+  },
+
+  waveBarSmall: {
+    height: 8,
+  },
+
+  waveBarMedium: {
+    height: 14,
+  },
+
+  waveBarTall: {
+    height: 20,
+  },
+
+  cancelRecordingButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+  },
+
+  cancelRecordingText: {
+    color: "#991b1b",
+    fontSize: 10,
+    fontWeight: "900",
   },
 
   composerRow: {
@@ -938,6 +1202,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "transparent",
   },
+
   cameraTop: {
     position: "absolute",
     top: -3,
@@ -951,6 +1216,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 1,
     backgroundColor: "transparent",
   },
+
   cameraLens: {
     width: 4,
     height: 4,
@@ -969,6 +1235,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "transparent",
   },
+
   videoTriangle: {
     width: 0,
     height: 0,
@@ -992,6 +1259,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
     backgroundColor: "transparent",
   },
+
   docFold: {
     position: "absolute",
     top: -1,
@@ -1003,11 +1271,13 @@ const styles = StyleSheet.create({
     borderColor: "#4a5568",
     backgroundColor: "transparent",
   },
+
   docLine: {
     height: 1,
     backgroundColor: "#4a5568",
     marginBottom: 2,
   },
+
   docLineShort: {
     height: 1,
     width: 5,
@@ -1023,6 +1293,7 @@ const styles = StyleSheet.create({
     position: "relative",
     backgroundColor: "transparent",
   },
+
   emojiEyeLeft: {
     position: "absolute",
     top: 4,
@@ -1032,6 +1303,7 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "#4a5568",
   },
+
   emojiEyeRight: {
     position: "absolute",
     top: 4,
@@ -1041,6 +1313,7 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: "#4a5568",
   },
+
   emojiSmile: {
     position: "absolute",
     bottom: 3,
@@ -1060,6 +1333,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-start",
     backgroundColor: "transparent",
   },
+
   micBody: {
     width: 7,
     height: 10,
@@ -1068,18 +1342,22 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     backgroundColor: "transparent",
   },
+
   micBodyActive: {
-    borderColor: "#2f855a",
+    borderColor: "#dc2626",
   },
+
   micStem: {
     width: 1.4,
     height: 3.5,
     backgroundColor: "#4a5568",
     marginTop: 0.5,
   },
+
   micStemActive: {
-    backgroundColor: "#2f855a",
+    backgroundColor: "#dc2626",
   },
+
   micBase: {
     width: 8,
     height: 1.4,
@@ -1087,8 +1365,9 @@ const styles = StyleSheet.create({
     borderRadius: 1,
     marginTop: 0.5,
   },
+
   micBaseActive: {
-    backgroundColor: "#2f855a",
+    backgroundColor: "#dc2626",
   },
 
   barOuter: {
@@ -1114,6 +1393,7 @@ const styles = StyleSheet.create({
     paddingBottom: 2,
     backgroundColor: "transparent",
   },
+
   lowerHalf: {
     minHeight: 16,
     justifyContent: "center",
@@ -1128,6 +1408,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     paddingVertical: 0,
   },
+
   translatedInput: {
     color: "#6b7280",
     fontSize: 10.5,
@@ -1152,42 +1433,50 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
   sendButtonDisabled: {
     opacity: 0.35,
   },
+
   sendArrow: {
     color: "#ffffff",
     fontWeight: "900",
     fontSize: 10,
   },
+
   sendLabel: {
     color: "#ffffff",
     fontWeight: "900",
     fontSize: 7,
     marginTop: -1,
   },
-    modalOverlay: {
+
+  modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.35)",
     justifyContent: "center",
     padding: 18,
   },
+
   modalCard: {
     backgroundColor: "#ffffff",
     borderRadius: 18,
     maxHeight: "80%",
     padding: 14,
   },
+
   mediaCard: {
     backgroundColor: "#ffffff",
     borderRadius: 18,
     padding: 14,
   },
+
   modalTitle: {
     color: "#081534",
     fontSize: 18,
     fontWeight: "900",
   },
+
   modalInput: {
     marginTop: 12,
     borderWidth: 1,
@@ -1196,15 +1485,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
+
   customCodeRow: {
     flexDirection: "row",
     gap: 10,
     marginTop: 10,
   },
+
   customCodeInput: {
     flex: 1,
     marginTop: 0,
   },
+
   useCodeButton: {
     backgroundColor: "#081534",
     borderRadius: 14,
@@ -1212,13 +1504,16 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+
   useCodeButtonText: {
     color: "#ffffff",
     fontWeight: "900",
   },
+
   languageList: {
     marginTop: 12,
   },
+
   languageItem: {
     borderWidth: 1,
     borderColor: "#dbe7ff",
@@ -1228,14 +1523,17 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     backgroundColor: "#ffffff",
   },
+
   languageItemActive: {
     backgroundColor: "rgba(230,240,255,0.72)",
     borderColor: "#7ea6ff",
   },
+
   languageItemLabel: {
     color: "#111827",
     fontWeight: "800",
   },
+
   languageItemCode: {
     color: "#64748b",
     marginTop: 2,
@@ -1249,6 +1547,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#eef2ff",
   },
+
   mediaOptionText: {
     color: "#111827",
     fontWeight: "700",

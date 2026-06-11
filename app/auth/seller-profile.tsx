@@ -22,23 +22,28 @@ type SellerProfileRow = {
   store_name?: string | null;
   phone?: string | null;
   email?: string | null;
+  email_verified?: boolean | null;
+  phone_verified?: boolean | null;
   country?: string | null;
   city?: string | null;
   address?: string | null;
   description?: string | null;
-  created_at?: string | null;
-  updated_at?: string | null;
 };
+
+function isValidPhone(value: string) {
+  return /^\+[1-9]\d{7,14}$/.test(value.trim());
+}
 
 export default function SellerProfileScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
   const [existingId, setExistingId] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState("");
 
   const [displayName, setDisplayName] = useState("");
   const [storeName, setStoreName] = useState("");
   const [phone, setPhone] = useState("");
-  const [email, setEmail] = useState("");
   const [country, setCountry] = useState("");
   const [city, setCity] = useState("");
   const [address, setAddress] = useState("");
@@ -50,28 +55,42 @@ export default function SellerProfileScreen() {
 
   const loadProfile = async () => {
     try {
+      setLoading(true);
+
       const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+
       const user = authData.user;
 
-      if (authError || !user) {
+      if (!user) {
         Alert.alert("Login required", "Please log in first.");
-        router.back();
+        router.replace("/auth/login");
         return;
       }
+
+      if (!user.email_confirmed_at) {
+        await supabase.auth.signOut();
+
+        Alert.alert(
+          "Email not verified",
+          "Please verify your email before creating a seller profile.",
+          [{ text: "Go to Login", onPress: () => router.replace("/auth/login") }]
+        );
+
+        return;
+      }
+
+      setAuthEmail(user.email || "");
 
       const { data, error } = await supabase
         .from("seller_profiles")
         .select(
-          "id, user_id, display_name, store_name, phone, email, country, city, address, description, created_at, updated_at"
+          "id, user_id, display_name, store_name, phone, email, email_verified, phone_verified, country, city, address, description"
         )
         .eq("user_id", user.id)
         .maybeSingle();
 
-      if (error) {
-        Alert.alert("Load error", error.message);
-        setLoading(false);
-        return;
-      }
+      if (error) throw error;
 
       const row = (data as SellerProfileRow) || null;
 
@@ -80,23 +99,18 @@ export default function SellerProfileScreen() {
         setDisplayName(row.display_name || "");
         setStoreName(row.store_name || "");
         setPhone(row.phone || "");
-        setEmail(row.email || user.email || "");
         setCountry(row.country || "");
         setCity(row.city || "");
         setAddress(row.address || "");
         setDescription(row.description || "");
-      } else {
-        setEmail(user.email || "");
       }
-
-      setLoading(false);
     } catch (err: any) {
       Alert.alert("Error", err?.message || "Failed to load seller profile.");
+    } finally {
       setLoading(false);
     }
   };
-
-  const validateForm = () => {
+    const validateForm = () => {
     if (!displayName.trim()) {
       Alert.alert("Required", "Please enter display name.");
       return false;
@@ -112,8 +126,11 @@ export default function SellerProfileScreen() {
       return false;
     }
 
-    if (!email.trim()) {
-      Alert.alert("Required", "Please enter email.");
+    if (!isValidPhone(phone)) {
+      Alert.alert(
+        "Invalid phone",
+        "Use international format, for example +26876123456."
+      );
       return false;
     }
 
@@ -147,11 +164,25 @@ export default function SellerProfileScreen() {
       setSaving(true);
 
       const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+
       const user = authData.user;
 
-      if (authError || !user) {
-        setSaving(false);
+      if (!user) {
         Alert.alert("Login required", "Please log in first.");
+        router.replace("/auth/login");
+        return;
+      }
+
+      if (!user.email_confirmed_at) {
+        await supabase.auth.signOut();
+
+        Alert.alert(
+          "Email not verified",
+          "Please verify your email before creating a seller profile."
+        );
+
+        router.replace("/auth/login");
         return;
       }
 
@@ -160,7 +191,9 @@ export default function SellerProfileScreen() {
         display_name: displayName.trim(),
         store_name: storeName.trim(),
         phone: phone.trim(),
-        email: email.trim(),
+        email: user.email || null,
+        email_verified: true,
+        phone_verified: false,
         country: country.trim(),
         city: city.trim(),
         address: address.trim(),
@@ -174,11 +207,7 @@ export default function SellerProfileScreen() {
           .update(payload)
           .eq("id", existingId);
 
-        if (error) {
-          setSaving(false);
-          Alert.alert("Update failed", error.message);
-          return;
-        }
+        if (error) throw error;
       } else {
         const { data, error } = await supabase
           .from("seller_profiles")
@@ -189,36 +218,24 @@ export default function SellerProfileScreen() {
           .select("id")
           .single();
 
-        if (error) {
-          setSaving(false);
-          Alert.alert("Create failed", error.message);
-          return;
-        }
+        if (error) throw error;
 
         setExistingId(data?.id || null);
       }
 
-      setSaving(false);
-
-      Alert.alert(
-        "Success",
-        existingId
-          ? "Seller profile updated successfully."
-          : "Seller profile created successfully.",
-        [
-          {
-            text: "Enter Seller Space",
-            onPress: () => router.replace("/marketplace/individual-seller"),
-          },
-        ]
-      );
+      Alert.alert("Success", "Seller profile saved with verified email.", [
+        {
+          text: "Enter Seller Space",
+          onPress: () => router.replace("/marketplace/individual-seller"),
+        },
+      ]);
     } catch (err: any) {
-      setSaving(false);
       Alert.alert("Error", err?.message || "Could not save seller profile.");
+    } finally {
+      setSaving(false);
     }
   };
-
-  if (loading) {
+    if (loading) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.centerBox}>
@@ -245,22 +262,35 @@ export default function SellerProfileScreen() {
           </Pressable>
 
           <Text style={styles.title}>Seller Profile</Text>
+
           <Text style={styles.subtitle}>
-            Build a trusted seller identity so buyers can feel safe buying from you.
+            Use your verified Berries account email and real contact details.
           </Text>
 
           <View style={styles.heroBox}>
-            <Text style={styles.heroMini}>TRUSTED SELLER SETUP</Text>
+            <Text style={styles.heroMini}>VERIFIED SELLER SETUP</Text>
             <Text style={styles.heroTitle}>Sell with confidence</Text>
             <Text style={styles.heroText}>
-              Add your real seller details, contact information, and location so
-              buyers know who they are buying from.
+              Your seller profile uses your verified login email. Buyers can trust
+              that this seller account belongs to a real Berries user.
             </Text>
           </View>
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Identity</Text>
 
+            <Text style={styles.label}>Verified Email</Text>
+            <TextInput
+              value={authEmail}
+              editable={false}
+              placeholder="Verified email"
+              placeholderTextColor="#9ca3af"
+              style={[styles.input, styles.disabledInput]}
+            />
+
+            <Text style={styles.verifiedText}>✓ Email verified</Text>
+
+            <Text style={styles.label}>Display Name</Text>
             <TextInput
               value={displayName}
               onChangeText={setDisplayName}
@@ -269,6 +299,7 @@ export default function SellerProfileScreen() {
               style={styles.input}
             />
 
+            <Text style={styles.label}>Store Name</Text>
             <TextInput
               value={storeName}
               onChangeText={setStoreName}
@@ -277,29 +308,25 @@ export default function SellerProfileScreen() {
               style={styles.input}
             />
 
+            <Text style={styles.label}>Phone Number</Text>
             <TextInput
               value={phone}
               onChangeText={setPhone}
-              placeholder="Phone Number"
+              placeholder="+26876123456"
               placeholderTextColor="#9ca3af"
               keyboardType="phone-pad"
               style={styles.input}
             />
 
-            <TextInput
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Email Address"
-              placeholderTextColor="#9ca3af"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              style={styles.input}
-            />
+            <Text style={styles.helperText}>
+              Phone OTP will be added after we connect Twilio or another SMS provider.
+            </Text>
           </View>
 
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Location</Text>
 
+            <Text style={styles.label}>Country</Text>
             <TextInput
               value={country}
               onChangeText={setCountry}
@@ -308,6 +335,7 @@ export default function SellerProfileScreen() {
               style={styles.input}
             />
 
+            <Text style={styles.label}>City</Text>
             <TextInput
               value={city}
               onChangeText={setCity}
@@ -316,6 +344,7 @@ export default function SellerProfileScreen() {
               style={styles.input}
             />
 
+            <Text style={styles.label}>Address / Selling Location</Text>
             <TextInput
               value={address}
               onChangeText={setAddress}
@@ -324,10 +353,10 @@ export default function SellerProfileScreen() {
               style={styles.input}
             />
           </View>
-
-          <View style={styles.card}>
+                    <View style={styles.card}>
             <Text style={styles.cardTitle}>Seller Description</Text>
 
+            <Text style={styles.label}>Description</Text>
             <TextInput
               value={description}
               onChangeText={setDescription}
@@ -342,8 +371,8 @@ export default function SellerProfileScreen() {
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Trust Reminder</Text>
             <Text style={styles.helperText}>
-              Buyers are more likely to trust sellers who provide clear contact
-              details, a real location, and a strong description of what they sell.
+              Buyers are more likely to trust sellers who use verified email,
+              real contact details, a real location, and a clear store description.
             </Text>
           </View>
 
@@ -365,27 +394,30 @@ export default function SellerProfileScreen() {
     </SafeAreaView>
   );
 }
-
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: "#f3f4f6",
   },
+
   container: {
     padding: 20,
     paddingBottom: 40,
   },
+
   centerBox: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 24,
   },
+
   loadingText: {
     marginTop: 10,
     color: "#64748b",
     fontWeight: "600",
   },
+
   backButton: {
     alignSelf: "flex-start",
     backgroundColor: "rgba(255,255,255,0.72)",
@@ -396,28 +428,33 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     marginBottom: 16,
   },
+
   backText: {
     color: "#111827",
     fontWeight: "800",
   },
+
   title: {
     fontSize: 32,
     fontWeight: "900",
     color: "#0f172a",
     marginBottom: 6,
   },
+
   subtitle: {
     fontSize: 15,
     lineHeight: 22,
     color: "#6b7280",
     marginBottom: 18,
   },
+
   heroBox: {
     backgroundColor: "#081534",
     borderRadius: 26,
     padding: 20,
     marginBottom: 16,
   },
+
   heroMini: {
     color: "#cbd5e1",
     fontSize: 12,
@@ -425,17 +462,20 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     marginBottom: 10,
   },
+
   heroTitle: {
     color: "#fff",
     fontSize: 27,
     fontWeight: "900",
     marginBottom: 8,
   },
+
   heroText: {
     color: "#dbeafe",
     fontSize: 15,
     lineHeight: 22,
   },
+
   card: {
     backgroundColor: "rgba(255,255,255,0.78)",
     borderRadius: 24,
@@ -444,12 +484,23 @@ const styles = StyleSheet.create({
     borderColor: "#e5e7eb",
     marginBottom: 16,
   },
+
   cardTitle: {
     fontSize: 18,
     fontWeight: "900",
     color: "#111827",
     marginBottom: 14,
   },
+
+  label: {
+    color: "#3556a8",
+    fontWeight: "900",
+    fontSize: 12,
+    marginBottom: 6,
+    marginTop: 8,
+    textTransform: "uppercase",
+  },
+
   input: {
     backgroundColor: "rgba(255,255,255,0.9)",
     borderWidth: 1,
@@ -461,6 +512,19 @@ const styles = StyleSheet.create({
     color: "#111827",
     marginBottom: 12,
   },
+
+  disabledInput: {
+    backgroundColor: "#f1f5f9",
+    color: "#64748b",
+  },
+
+  verifiedText: {
+    color: "#15803d",
+    fontWeight: "900",
+    marginBottom: 10,
+    marginTop: -4,
+  },
+
   textArea: {
     backgroundColor: "rgba(255,255,255,0.9)",
     borderWidth: 1,
@@ -472,11 +536,13 @@ const styles = StyleSheet.create({
     color: "#111827",
     minHeight: 140,
   },
+
   helperText: {
     color: "#475569",
     lineHeight: 22,
     fontSize: 15,
   },
+
   primaryButton: {
     backgroundColor: "#081534",
     borderRadius: 16,
@@ -484,6 +550,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 4,
   },
+
   primaryButtonText: {
     color: "#fff",
     fontWeight: "800",

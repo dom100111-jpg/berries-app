@@ -18,20 +18,19 @@ import { Buffer } from "buffer";
 
 type ExistingProfile = {
   id: string;
+  email?: string | null;
+  phone?: string | null;
   full_name?: string | null;
   username?: string | null;
   bio?: string | null;
   country?: string | null;
   city?: string | null;
   avatar_url?: string | null;
-  created_at?: string | null;
-  updated_at?: string | null;
 };
 
 function getInitials(name?: string | null) {
   const safe = String(name || "").trim();
   if (!safe) return "U";
-
   const parts = safe.split(" ").filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase();
@@ -44,20 +43,18 @@ function getFileExtension(uri?: string | null) {
   return ext;
 }
 
-function isFullUrl(value?: string | null) {
-  const safe = String(value || "").trim().toLowerCase();
-  return safe.startsWith("http://") || safe.startsWith("https://");
-}
-
 function getPublicAvatarUrl(value?: string | null) {
   const safe = String(value || "").trim();
   if (!safe) return "";
-
-  if (isFullUrl(safe)) return safe;
-
+  if (safe.startsWith("http://") || safe.startsWith("https://")) return safe;
   const cleanPath = safe.replace(/^\/+/, "");
   const { data } = supabase.storage.from("avatars").getPublicUrl(cleanPath);
   return data?.publicUrl || "";
+}
+
+function isValidPhone(value: string) {
+  if (!value.trim()) return true;
+  return /^\+[1-9]\d{7,14}$/.test(value.trim());
 }
 
 export default function CreateProfileScreen() {
@@ -67,15 +64,18 @@ export default function CreateProfileScreen() {
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
+  const [authEmail, setAuthEmail] = useState("");
+  const [emailVerified, setEmailVerified] = useState(false);
+
   const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
   const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
   const [country, setCountry] = useState("");
   const [city, setCity] = useState("");
 
   const [avatarPath, setAvatarPath] = useState("");
-  const [avatarVersion, setAvatarVersion] = useState<number>(Date.now());
-
+  const [avatarVersion, setAvatarVersion] = useState(Date.now());
   const [errorText, setErrorText] = useState("");
 
   const avatarPreviewUrl = useMemo(() => {
@@ -84,13 +84,8 @@ export default function CreateProfileScreen() {
     return `${base}${base.includes("?") ? "&" : "?"}v=${avatarVersion}`;
   }, [avatarPath, avatarVersion]);
 
-  const previewName = useMemo(() => {
-    return fullName.trim() || "Your Name";
-  }, [fullName]);
-
-  const previewUsername = useMemo(() => {
-    return username.trim() || "username";
-  }, [username]);
+  const previewName = fullName.trim() || "Your Name";
+  const previewUsername = username.trim() || "username";
 
   const loadProfile = async () => {
     try {
@@ -98,36 +93,40 @@ export default function CreateProfileScreen() {
       setLoading(true);
 
       const { data: authData, error: authError } = await supabase.auth.getUser();
-
-      if (authError) {
-        setErrorText(`Auth error: ${authError.message}`);
-        setLoading(false);
-        return;
-      }
+      if (authError) throw authError;
 
       const user = authData.user;
       if (!user) {
-        setErrorText("No logged in user found.");
-        setLoading(false);
+        router.replace("/auth/login");
         return;
       }
+
+      if (!user.email_confirmed_at) {
+        await supabase.auth.signOut();
+        Alert.alert(
+          "Email not verified",
+          "Please verify your email before creating your profile.",
+          [{ text: "Go to Login", onPress: () => router.replace("/auth/login") }]
+        );
+        return;
+      }
+
+      setAuthEmail(user.email || "");
+      setEmailVerified(true);
 
       const { data: profileRow, error: profileError } = await supabase
         .from("profiles")
-        .select("id, full_name, username, bio, country, city, avatar_url, created_at, updated_at")
+        .select("id, email, phone, full_name, username, bio, country, city, avatar_url")
         .eq("id", user.id)
         .maybeSingle();
 
-      if (profileError) {
-        setErrorText(profileError.message);
-        setLoading(false);
-        return;
-      }
+      if (profileError) throw profileError;
 
       const profile = profileRow as ExistingProfile | null;
 
       if (profile) {
         setFullName(profile.full_name || "");
+        setPhone(profile.phone || "");
         setUsername(profile.username || "");
         setBio(profile.bio || "");
         setCountry(profile.country || "");
@@ -135,10 +134,9 @@ export default function CreateProfileScreen() {
         setAvatarPath(String(profile.avatar_url || "").trim());
         setAvatarVersion(Date.now());
       }
-
-      setLoading(false);
     } catch (err: any) {
       setErrorText(err?.message || "Failed to load profile.");
+    } finally {
       setLoading(false);
     }
   };
@@ -187,10 +185,12 @@ export default function CreateProfileScreen() {
 
       const fileBytes = Buffer.from(base64, "base64");
 
-      const { error: uploadError } = await supabase.storage.from("avatars").upload(filePath, fileBytes, {
-        contentType: asset.mimeType || "image/jpeg",
-        upsert: true,
-      });
+      const { error: uploadError } = await supabase.storage
+        .from("avatars")
+        .upload(filePath, fileBytes, {
+          contentType: asset.mimeType || "image/jpeg",
+          upsert: true,
+        });
 
       if (uploadError) throw uploadError;
 
@@ -199,6 +199,8 @@ export default function CreateProfileScreen() {
         .upsert(
           {
             id: user.id,
+            email: user.email || null,
+            email_verified: !!user.email_confirmed_at,
             avatar_url: filePath,
             updated_at: new Date().toISOString(),
           },
@@ -219,82 +221,76 @@ export default function CreateProfileScreen() {
   };
 
   const saveProfile = async () => {
-    if (!fullName.trim()) {
-      Alert.alert("Missing name", "Please enter your full name.");
-      return;
-    }
-
     try {
-      setSaving(true);
-
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-
-      if (authError) {
-        setSaving(false);
-        Alert.alert("Auth error", authError.message);
+      if (!fullName.trim()) {
+        Alert.alert("Missing name", "Please enter your full name.");
         return;
       }
 
+      if (!isValidPhone(phone)) {
+        Alert.alert(
+          "Invalid phone",
+          "Please enter your phone in international format, for example +26876123456."
+        );
+        return;
+      }
+
+      setSaving(true);
+
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+
       const user = authData.user;
       if (!user) {
-        setSaving(false);
         Alert.alert("Error", "You must be logged in.");
         return;
       }
 
-      const payload = {
-        id: user.id,
-        full_name: fullName.trim(),
-        username: username.trim() || null,
-        bio: bio.trim() || null,
-        country: country.trim() || null,
-        city: city.trim() || null,
-        avatar_url: avatarPath || null,
-        updated_at: new Date().toISOString(),
-      };
-
-      const { error: upsertError } = await supabase
-        .from("profiles")
-        .upsert(payload, { onConflict: "id" });
-
-      if (upsertError) {
-        setSaving(false);
-        Alert.alert("Save failed", upsertError.message);
+      if (!user.email_confirmed_at) {
+        await supabase.auth.signOut();
+        Alert.alert("Email not verified", "Please verify your email first.");
+        router.replace("/auth/login");
         return;
       }
 
-      setSaving(false);
+      const { error: upsertError } = await supabase.from("profiles").upsert(
+        {
+          id: user.id,
+          email: user.email || null,
+          email_verified: true,
+          phone: phone.trim() || null,
+          full_name: fullName.trim(),
+          username: username.trim() || null,
+          bio: bio.trim() || null,
+          country: country.trim() || null,
+          city: city.trim() || null,
+          avatar_url: avatarPath || null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "id" }
+      );
 
-      Alert.alert("Profile Saved", "Your profile has been updated.", [
+      if (upsertError) throw upsertError;
+
+      Alert.alert("Profile Saved", "Your verified profile has been updated.", [
         {
           text: "Continue",
-          onPress: () => {
-            if (router.canGoBack()) router.back();
-            else router.replace("/auth/company-entry");
-          },
+          onPress: () => router.replace("/auth/choose-space"),
         },
       ]);
     } catch (err: any) {
+      Alert.alert("Save failed", err?.message || "Something went wrong.");
+    } finally {
       setSaving(false);
-      Alert.alert("Error", err?.message || "Something went wrong.");
     }
   };
 
   if (loading) {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: "#f6f9ff" }}>
-        <View
-          style={{
-            flex: 1,
-            alignItems: "center",
-            justifyContent: "center",
-            paddingHorizontal: 24,
-          }}
-        >
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
           <ActivityIndicator color="#3556a8" />
-          <Text style={{ marginTop: 10, color: "#6b7280" }}>
-            Loading profile form...
-          </Text>
+          <Text style={{ marginTop: 10, color: "#6b7280" }}>Loading profile...</Text>
         </View>
       </SafeAreaView>
     );
@@ -311,20 +307,10 @@ export default function CreateProfileScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "flex-start",
-            marginBottom: 18,
-          }}
-        >
+        <View style={{ flexDirection: "row", alignItems: "flex-start", marginBottom: 18 }}>
           <Pressable
-            onPress={() => {
-              if (router.canGoBack()) router.back();
-              else router.replace("/auth/login");
-            }}
+            onPress={() => router.replace("/auth/choose-space")}
             style={{
-              alignSelf: "flex-start",
               marginRight: 12,
               paddingHorizontal: 12,
               paddingVertical: 8,
@@ -337,13 +323,7 @@ export default function CreateProfileScreen() {
             <Text style={{ fontWeight: "800", color: "#3556a8" }}>← Back</Text>
           </Pressable>
 
-          <View
-            style={{
-              flex: 1,
-              alignItems: "center",
-              paddingTop: 2,
-            }}
-          >
+          <View style={{ flex: 1, alignItems: "center", paddingTop: 2 }}>
             <Text
               style={{
                 fontSize: 18,
@@ -352,18 +332,13 @@ export default function CreateProfileScreen() {
                 marginBottom: 10,
               }}
             >
-              Profile Photo
+              Verified Profile
             </Text>
 
             {avatarPreviewUrl ? (
               <Image
                 source={{ uri: avatarPreviewUrl }}
                 resizeMode="cover"
-                onError={(e) => {
-                  console.log("avatar load error:", e.nativeEvent);
-                  console.log("avatar path:", avatarPath);
-                  console.log("avatar preview url:", avatarPreviewUrl);
-                }}
                 style={{
                   width: 96,
                   height: 96,
@@ -388,13 +363,7 @@ export default function CreateProfileScreen() {
                   borderColor: "#c9dcff",
                 }}
               >
-                <Text
-                  style={{
-                    fontSize: 28,
-                    fontWeight: "900",
-                    color: "#1d4ed8",
-                  }}
-                >
+                <Text style={{ fontSize: 28, fontWeight: "900", color: "#1d4ed8" }}>
                   {getInitials(fullName || previewName)}
                 </Text>
               </View>
@@ -410,7 +379,6 @@ export default function CreateProfileScreen() {
                 paddingVertical: 9,
                 minWidth: 110,
                 alignItems: "center",
-                justifyContent: "center",
               }}
             >
               {uploadingAvatar ? (
@@ -424,162 +392,88 @@ export default function CreateProfileScreen() {
           </View>
         </View>
 
-        <View
-          style={{
-            backgroundColor: "rgba(255,255,255,0.35)",
-            borderRadius: 24,
-            padding: 16,
-            borderWidth: 1,
-            borderColor: "#dbe7ff",
-            marginBottom: 16,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 20,
-              fontWeight: "900",
-              color: "#111827",
-              marginBottom: 14,
-            }}
-          >
-            Your Basic Identity
+        <View style={boxStyle}>
+          <Text style={boxTitle}>Account Verification</Text>
+
+          <Text style={labelStyle}>Verified email</Text>
+          <TextInput
+            value={authEmail}
+            editable={false}
+            style={[inputStyle, { color: "#64748b" }]}
+          />
+
+          <Text style={{ color: emailVerified ? "#166534" : "#991b1b", fontWeight: "900" }}>
+            {emailVerified ? "✓ Email verified" : "Email not verified"}
           </Text>
 
-          <View style={{ marginBottom: 12 }}>
-            <Text style={{ fontWeight: "700", marginBottom: 6, color: "#111827" }}>
-              Full Name
-            </Text>
-            <TextInput
-              value={fullName}
-              onChangeText={setFullName}
-              placeholder="Enter your full name"
-              placeholderTextColor="#8aa0c8"
-              style={{
-                backgroundColor: "rgba(230,240,255,0.9)",
-                paddingHorizontal: 14,
-                paddingVertical: 14,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: "#c9dcff",
-                color: "#111827",
-                fontSize: 15,
-              }}
-            />
-          </View>
+          <Text style={[labelStyle, { marginTop: 14 }]}>Phone number</Text>
+          <TextInput
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="+26876123456"
+            placeholderTextColor="#8aa0c8"
+            keyboardType="phone-pad"
+            style={inputStyle}
+          />
 
-          <View style={{ marginBottom: 12 }}>
-            <Text style={{ fontWeight: "700", marginBottom: 6, color: "#111827" }}>
-              Username
-            </Text>
-            <TextInput
-              value={username}
-              onChangeText={setUsername}
-              placeholder="Choose a username"
-              placeholderTextColor="#8aa0c8"
-              autoCapitalize="none"
-              style={{
-                backgroundColor: "rgba(230,240,255,0.9)",
-                paddingHorizontal: 14,
-                paddingVertical: 14,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: "#c9dcff",
-                color: "#111827",
-                fontSize: 15,
-              }}
-            />
-          </View>
-
-          <View style={{ marginBottom: 12 }}>
-            <Text style={{ fontWeight: "700", marginBottom: 6, color: "#111827" }}>
-              Country
-            </Text>
-            <TextInput
-              value={country}
-              onChangeText={setCountry}
-              placeholder="Country"
-              placeholderTextColor="#8aa0c8"
-              style={{
-                backgroundColor: "rgba(230,240,255,0.9)",
-                paddingHorizontal: 14,
-                paddingVertical: 14,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: "#c9dcff",
-                color: "#111827",
-                fontSize: 15,
-              }}
-            />
-          </View>
-
-          <View style={{ marginBottom: 12 }}>
-            <Text style={{ fontWeight: "700", marginBottom: 6, color: "#111827" }}>
-              City
-            </Text>
-            <TextInput
-              value={city}
-              onChangeText={setCity}
-              placeholder="City"
-              placeholderTextColor="#8aa0c8"
-              style={{
-                backgroundColor: "rgba(230,240,255,0.9)",
-                paddingHorizontal: 14,
-                paddingVertical: 14,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: "#c9dcff",
-                color: "#111827",
-                fontSize: 15,
-              }}
-            />
-          </View>
-
-          <View>
-            <Text style={{ fontWeight: "700", marginBottom: 6, color: "#111827" }}>
-              Short Bio
-            </Text>
-            <TextInput
-              value={bio}
-              onChangeText={setBio}
-              placeholder="Tell us a little about yourself"
-              placeholderTextColor="#8aa0c8"
-              multiline
-              style={{
-                backgroundColor: "rgba(230,240,255,0.9)",
-                paddingHorizontal: 14,
-                paddingVertical: 14,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: "#c9dcff",
-                color: "#111827",
-                fontSize: 15,
-                minHeight: 110,
-                textAlignVertical: "top",
-              }}
-            />
-          </View>
+          <Text style={{ color: "#64748b", fontSize: 12, lineHeight: 18 }}>
+            Phone OTP will be added after we connect Twilio or another SMS provider.
+          </Text>
         </View>
 
-        <View
-          style={{
-            backgroundColor: "rgba(255,255,255,0.35)",
-            borderRadius: 24,
-            padding: 16,
-            borderWidth: 1,
-            borderColor: "#dbe7ff",
-            marginBottom: 16,
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 20,
-              fontWeight: "900",
-              color: "#111827",
-              marginBottom: 12,
-            }}
-          >
-            Preview
-          </Text>
+        <View style={boxStyle}>
+          <Text style={boxTitle}>Your Basic Identity</Text>
+
+          <Text style={labelStyle}>Full Name</Text>
+          <TextInput
+            value={fullName}
+            onChangeText={setFullName}
+            placeholder="Enter your full name"
+            placeholderTextColor="#8aa0c8"
+            style={inputStyle}
+          />
+
+          <Text style={labelStyle}>Username</Text>
+          <TextInput
+            value={username}
+            onChangeText={setUsername}
+            placeholder="Choose a username"
+            placeholderTextColor="#8aa0c8"
+            autoCapitalize="none"
+            style={inputStyle}
+          />
+
+          <Text style={labelStyle}>Country</Text>
+          <TextInput
+            value={country}
+            onChangeText={setCountry}
+            placeholder="Country"
+            placeholderTextColor="#8aa0c8"
+            style={inputStyle}
+          />
+
+          <Text style={labelStyle}>City</Text>
+          <TextInput
+            value={city}
+            onChangeText={setCity}
+            placeholder="City"
+            placeholderTextColor="#8aa0c8"
+            style={inputStyle}
+          />
+
+          <Text style={labelStyle}>Short Bio</Text>
+          <TextInput
+            value={bio}
+            onChangeText={setBio}
+            placeholder="Tell us a little about yourself"
+            placeholderTextColor="#8aa0c8"
+            multiline
+            style={[inputStyle, { minHeight: 110, textAlignVertical: "top" }]}
+          />
+        </View>
+
+        <View style={boxStyle}>
+          <Text style={boxTitle}>Preview</Text>
 
           <View
             style={{
@@ -595,11 +489,6 @@ export default function CreateProfileScreen() {
                 <Image
                   source={{ uri: avatarPreviewUrl }}
                   resizeMode="cover"
-                  onError={(e) => {
-                    console.log("preview avatar load error:", e.nativeEvent);
-                    console.log("preview avatar path:", avatarPath);
-                    console.log("preview avatar url:", avatarPreviewUrl);
-                  }}
                   style={{
                     width: 68,
                     height: 68,
@@ -622,57 +511,24 @@ export default function CreateProfileScreen() {
                     justifyContent: "center",
                   }}
                 >
-                  <Text
-                    style={{
-                      color: "#ffffff",
-                      fontSize: 24,
-                      fontWeight: "900",
-                    }}
-                  >
+                  <Text style={{ color: "#fff", fontSize: 24, fontWeight: "900" }}>
                     {getInitials(previewName)}
                   </Text>
                 </View>
               )}
 
               <View style={{ flex: 1 }}>
-                <Text
-                  style={{
-                    color: "#14315f",
-                    fontSize: 22,
-                    fontWeight: "900",
-                    marginBottom: 6,
-                  }}
-                >
+                <Text style={{ color: "#14315f", fontSize: 22, fontWeight: "900" }}>
                   {previewName}
                 </Text>
-
-                <Text
-                  style={{
-                    color: "#4d6797",
-                    fontSize: 15,
-                    fontWeight: "700",
-                  }}
-                >
+                <Text style={{ color: "#4d6797", fontSize: 15, fontWeight: "700" }}>
                   @{previewUsername}
                 </Text>
               </View>
             </View>
 
-            <Text
-              style={{
-                color: "#24456f",
-                fontSize: 14,
-                lineHeight: 21,
-                marginBottom: 8,
-              }}
-            >
+            <Text style={{ color: "#24456f", fontSize: 14, lineHeight: 21 }}>
               {bio.trim() || "No bio yet"}
-            </Text>
-
-            <Text style={{ color: "#4d6797", fontSize: 13 }}>
-              {city.trim() || "City"}
-              {city.trim() && country.trim() ? ", " : ""}
-              {country.trim() || "Country"}
             </Text>
           </View>
         </View>
@@ -686,9 +542,8 @@ export default function CreateProfileScreen() {
               borderRadius: 999,
               paddingHorizontal: 22,
               paddingVertical: 13,
-              alignItems: "center",
-              justifyContent: "center",
               minWidth: 140,
+              alignItems: "center",
             }}
           >
             {saving ? (
@@ -723,3 +578,37 @@ export default function CreateProfileScreen() {
     </SafeAreaView>
   );
 }
+
+const boxStyle = {
+  backgroundColor: "rgba(255,255,255,0.35)",
+  borderRadius: 24,
+  padding: 16,
+  borderWidth: 1,
+  borderColor: "#dbe7ff",
+  marginBottom: 16,
+};
+
+const boxTitle = {
+  fontSize: 20,
+  fontWeight: "900" as const,
+  color: "#111827",
+  marginBottom: 14,
+};
+
+const labelStyle = {
+  fontWeight: "700" as const,
+  marginBottom: 6,
+  color: "#111827",
+};
+
+const inputStyle = {
+  backgroundColor: "rgba(230,240,255,0.9)",
+  paddingHorizontal: 14,
+  paddingVertical: 14,
+  borderRadius: 16,
+  borderWidth: 1,
+  borderColor: "#c9dcff",
+  color: "#111827",
+  fontSize: 15,
+  marginBottom: 12,
+};

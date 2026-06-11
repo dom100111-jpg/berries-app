@@ -591,34 +591,6 @@ function BillboardMedia({
 }) {
   const pulse = useRef(new Animated.Value(1)).current;
 
-  // 🔥 GLOBAL AUDIO OVERLAY (NEW)
-  useEffect(() => {
-    let sound: Audio.Sound | null = null;
-
-    async function playAudioOverlay() {
-      if (!isFocused) return;
-      if (!slide.subtitle?.includes("[VOICE_ANNOUNCEMENT]")) return;
-
-      try {
-        const created = await Audio.Sound.createAsync(
-          { uri: slide.mediaUrl || "" },
-          { shouldPlay: true }
-        );
-
-        sound = created.sound;
-      } catch (e) {
-        console.log("overlay audio error", e);
-      }
-    }
-
-    playAudioOverlay();
-
-    return () => {
-      if (sound) sound.unloadAsync().catch(() => {});
-    };
-  }, [isFocused, slide]);
-
-  // 🔥 ANIMATION (unchanged)
   useEffect(() => {
     if (!isFocused) return;
 
@@ -639,9 +611,8 @@ function BillboardMedia({
 
     animation.start();
     return () => animation.stop();
-  }, [isFocused]);
+  }, [isFocused, pulse]);
 
-  // 🎬 VIDEO
   if (slide.mediaKind === "video" && slide.mediaUrl) {
     return (
       <BillboardVideoPlayer
@@ -655,7 +626,6 @@ function BillboardMedia({
     );
   }
 
-  // 🖼 IMAGE
   if (slide.mediaKind === "image" && slide.mediaUrl) {
     return (
       <Image
@@ -666,10 +636,8 @@ function BillboardMedia({
     );
   }
 
-  // 📄 DOCUMENT (unchanged)
   if (slide.mediaKind === "document" && slide.mediaUrl) {
     const encodedUrl = encodeURIComponent(slide.mediaUrl);
-
     const viewerUrl = `https://docs.google.com/gview?embedded=true&url=${encodedUrl}`;
 
     return (
@@ -683,31 +651,30 @@ function BillboardMedia({
     );
   }
 
-  // 🎤 AUDIO VISUAL SCREEN (still works)
   if (slide.mediaKind === "audio") {
-  return (
-    <View style={styles.audioScreen}>
-      {slide.mediaUrl ? (
-        <AudioPlayerSlide
-          uri={slide.mediaUrl}
-          isActive={isFocused}
-          onEnd={onVideoEnd}
-          maxSeconds={audioMaxSeconds}
-        />
-      ) : null}
+    return (
+      <View style={styles.audioScreen}>
+        {slide.mediaUrl ? (
+          <AudioPlayerSlide
+            uri={slide.mediaUrl}
+            isActive={isFocused}
+            onEnd={onVideoEnd}
+            maxSeconds={audioMaxSeconds}
+          />
+        ) : null}
 
-      <Animated.View style={[styles.bigMicCircle, { transform: [{ scale: pulse }] }]}>
-        <Text style={styles.bigMic}>🎤</Text>
-      </Animated.View>
+        <Animated.View style={[styles.bigMicCircle, { transform: [{ scale: pulse }] }]}>
+          <Text style={styles.bigMic}>🎤</Text>
+        </Animated.View>
 
-      <Text style={styles.audioTitle}>{slide.title}</Text>
+        <Text style={styles.audioTitle}>{slide.title}</Text>
 
-      {!!slide.subtitle ? (
-        <Text style={styles.audioSub}>{slide.subtitle}</Text>
-      ) : null}
-    </View>
-  );
-}
+        {!!slide.subtitle ? (
+          <Text style={styles.audioSub}>{slide.subtitle}</Text>
+        ) : null}
+      </View>
+    );
+  }
 
   return <View style={styles.tvFallbackMedia} />;
 }

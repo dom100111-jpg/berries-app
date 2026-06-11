@@ -6,7 +6,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "plugins": [
       "expo-router",
       "expo-web-browser",
@@ -14,20 +13,21 @@
       "expo-audio",
       "expo-mail-composer",
       "expo-localization",
-      "expo-asset"
+      "expo-asset",
+      "expo-sharing",
+      "expo-status-bar"
     ],
     "scheme": "berries",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
-    },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.anonymous.berrieswork",
+      "config": {
+        "googleMapsApiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
+      },
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Allow Berries Work to verify your clock-in and clock-out location.",
         "NSCameraUsageDescription": "Allow Berries Work to take a selfie for clock-in and clock-out proof.",
+        "NSMicrophoneUsageDescription": "Allow Berries Work to record voice notes.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -37,12 +37,12 @@
         "backgroundColor": "#ffffff"
       },
       "package": "com.anonymous.berrieswork",
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
+        }
+      },
       "permissions": [
-        "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION",
-        "CAMERA",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
         "CAMERA",
@@ -51,20 +51,20 @@
       ]
     },
     "extra": {
-  "router": {},
-  "eas": {
-    "projectId": "2dee1692-bb0c-48d7-976f-0eec58800cee"
-  },
-
-  "EXPO_PUBLIC_SUPABASE_URL": "https://izypoumiqotguixznldf.supabase.co",
-  "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71"
-},
-    
+      "router": {},
+      "eas": {
+        "projectId": "2dee1692-bb0c-48d7-976f-0eec58800cee"
+      },
+      "EXPO_PUBLIC_SUPABASE_URL": "https://izypoumiqotguixznldf.supabase.co",
+      "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71",
+      "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
+    },
     "runtimeVersion": "1.0.0",
-"updates": {
-  "enabled": true,
-  "checkAutomatically": "ON_LOAD",
-  "fallbackToCacheTimeout": 0
-}
+    "updates": {
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "url": "https://u.expo.dev/2dee1692-bb0c-48d7-976f-0eec58800cee"
+    }
   }
 }

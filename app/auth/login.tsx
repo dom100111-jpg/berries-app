@@ -23,7 +23,9 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   const signIn = async () => {
-    if (!email.trim() || !password.trim()) {
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanEmail || !password.trim()) {
       Alert.alert("Missing fields", "Enter your email and password.");
       return;
     }
@@ -32,12 +34,11 @@ export default function LoginScreen() {
       setLoading(true);
 
       const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: cleanEmail,
         password,
       });
 
       if (error) {
-        setLoading(false);
         Alert.alert("Login failed", error.message);
         return;
       }
@@ -45,7 +46,6 @@ export default function LoginScreen() {
       const { data: authData, error: authError } = await supabase.auth.getUser();
 
       if (authError) {
-        setLoading(false);
         Alert.alert("Login failed", authError.message);
         return;
       }
@@ -53,20 +53,30 @@ export default function LoginScreen() {
       const user = authData.user;
 
       if (!user) {
-        setLoading(false);
         Alert.alert("Login failed", "No authenticated user found.");
         return;
       }
+
+      if (!user.email_confirmed_at) {
+        await supabase.auth.signOut();
+
+        Alert.alert(
+          "Email not verified",
+          "Please open your email and confirm your Berries account before logging in."
+        );
+
+        return;
+      }
+
       await linkImportedEmployee(user.id, user.email);
 
       Keyboard.dismiss();
-      setLoading(false);
 
-      // After login, always go to Choose Space
       router.replace("/auth/choose-space");
     } catch (err: any) {
-      setLoading(false);
       Alert.alert("Error", err?.message ?? "Something went wrong.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -116,50 +126,23 @@ export default function LoginScreen() {
                   marginBottom: 24,
                 }}
               >
-                Log in to continue into Berries.
+                Use your verified email to continue into Berries.
               </Text>
 
-              <Text
-                style={{
-                  fontSize: 16,
-                  fontWeight: "800",
-                  color: "#111827",
-                  marginBottom: 8,
-                }}
-              >
-                Email
-              </Text>
+              <Text style={labelStyle}>Email</Text>
 
               <TextInput
                 value={email}
                 onChangeText={setEmail}
-                placeholder="Enter email"
+                placeholder="yourrealemail@gmail.com"
                 placeholderTextColor="#9ca3af"
                 autoCapitalize="none"
+                autoCorrect={false}
                 keyboardType="email-address"
-                style={{
-                  borderWidth: 1,
-                  borderColor: "#d1d5db",
-                  borderRadius: 18,
-                  paddingHorizontal: 16,
-                  paddingVertical: 18,
-                  marginBottom: 18,
-                  backgroundColor: "#fff",
-                  fontSize: 18,
-                  color: "#111827",
-                }}
+                style={inputStyle}
               />
 
-              <Text
-                style={{
-                  fontSize: 16,
-                  fontWeight: "800",
-                  color: "#111827",
-                  marginBottom: 8,
-                }}
-              >
-                Password
-              </Text>
+              <Text style={labelStyle}>Password</Text>
 
               <TextInput
                 value={password}
@@ -168,17 +151,7 @@ export default function LoginScreen() {
                 placeholderTextColor="#9ca3af"
                 secureTextEntry
                 onSubmitEditing={signIn}
-                style={{
-                  borderWidth: 1,
-                  borderColor: "#d1d5db",
-                  borderRadius: 18,
-                  paddingHorizontal: 16,
-                  paddingVertical: 18,
-                  marginBottom: 22,
-                  backgroundColor: "#fff",
-                  fontSize: 18,
-                  color: "#111827",
-                }}
+                style={[inputStyle, { marginBottom: 22 }]}
               />
 
               <Pressable
@@ -236,3 +209,22 @@ export default function LoginScreen() {
     </SafeAreaView>
   );
 }
+
+const labelStyle = {
+  fontSize: 16,
+  fontWeight: "800" as const,
+  color: "#111827",
+  marginBottom: 8,
+};
+
+const inputStyle = {
+  borderWidth: 1,
+  borderColor: "#d1d5db",
+  borderRadius: 18,
+  paddingHorizontal: 16,
+  paddingVertical: 18,
+  marginBottom: 18,
+  backgroundColor: "#fff",
+  fontSize: 18,
+  color: "#111827",
+};

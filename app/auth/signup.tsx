@@ -15,7 +15,6 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { linkImportedEmployee } from "../../src/lib/linkImportedEmployee";
 
 export default function SignupScreen() {
   const [fullName, setFullName] = useState("");
@@ -23,76 +22,75 @@ export default function SignupScreen() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
 
+  const isValidEmail = (value: string) => {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim().toLowerCase());
+  };
+
   const onSignup = async () => {
-    if (!fullName.trim() || !email.trim() || !password.trim()) {
-      Alert.alert("Missing details", "Please enter your full name, email, and password.");
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (!cleanName || !cleanEmail || !password.trim()) {
+      Alert.alert("Missing details", "Please enter your full name, real email, and password.");
+      return;
+    }
+
+    if (!isValidEmail(cleanEmail)) {
+      Alert.alert("Invalid email", "Please enter a real email address.");
+      return;
+    }
+
+    if (password.length < 6) {
+      Alert.alert("Weak password", "Password must be at least 6 characters.");
       return;
     }
 
     try {
       setLoading(true);
 
-      const cleanEmail = email.trim().toLowerCase();
-
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password,
+        options: {
+          data: {
+            full_name: cleanName,
+          },
+        },
       });
 
       if (error) {
-        setLoading(false);
         Alert.alert("Sign up failed", error.message);
         return;
       }
 
-      if (!data.user) {
-        setLoading(false);
-        Alert.alert("Sign up failed", "No user account was created.");
-        return;
-      }
-
-      const { error: profileError } = await supabase.from("profiles").upsert(
-        {
-          id: data.user.id,
-          full_name: fullName.trim(),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "id" }
-      );
-
-      if (profileError) {
-        setLoading(false);
-        Alert.alert("Profile save failed", profileError.message);
-        return;
-      }
-
-      await linkImportedEmployee(data.user.id, cleanEmail);
-
       Keyboard.dismiss();
-      setLoading(false);
+
+      if (data.session) {
+        await supabase.auth.signOut();
+
+        Alert.alert(
+          "Email confirmation is OFF",
+          "Your account was created, but Supabase email confirmation is not enabled yet. Turn on Confirm sign up in Supabase.",
+          [{ text: "Go to Login", onPress: () => router.replace("/auth/login") }]
+        );
+        return;
+      }
 
       Alert.alert(
-        "Account created",
-        "Your Berries account has been created successfully. You can now log in.",
-        [
-          {
-            text: "Go to Login",
-            onPress: () => router.replace("/auth/login"),
-          },
-        ]
+        "Verify your email",
+        `We sent a confirmation email to ${cleanEmail}. Open your email, confirm your account, then come back and log in.`,
+        [{ text: "Go to Login", onPress: () => router.replace("/auth/login") }]
       );
     } catch (err: any) {
-      setLoading(false);
       Alert.alert("Error", err?.message || "Something went wrong while creating your account.");
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: "#f5f5f7" }}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
           <ScrollView
             keyboardShouldPersistTaps="handled"
@@ -103,40 +101,16 @@ export default function SignupScreen() {
             }}
             showsVerticalScrollIndicator={false}
           >
-            <Text
-              style={{
-                fontSize: 42,
-                fontWeight: "900",
-                color: "#111827",
-                textAlign: "center",
-              }}
-            >
+            <Text style={{ fontSize: 42, fontWeight: "900", color: "#111827", textAlign: "center" }}>
               🍓
             </Text>
 
-            <Text
-              style={{
-                marginTop: 16,
-                fontSize: 32,
-                fontWeight: "900",
-                color: "#111827",
-                textAlign: "center",
-              }}
-            >
+            <Text style={{ marginTop: 16, fontSize: 32, fontWeight: "900", color: "#111827", textAlign: "center" }}>
               Create Account
             </Text>
 
-            <Text
-              style={{
-                marginTop: 8,
-                fontSize: 15,
-                lineHeight: 22,
-                color: "#6b7280",
-                textAlign: "center",
-              }}
-            >
-              Create your Berries account first. If you already have an account,
-              go straight to login.
+            <Text style={{ marginTop: 8, fontSize: 15, lineHeight: 22, color: "#6b7280", textAlign: "center" }}>
+              Use a real email. You must verify your email before using Berries.
             </Text>
 
             <View
@@ -149,14 +123,7 @@ export default function SignupScreen() {
                 borderColor: "#e5e7eb",
               }}
             >
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "800",
-                  color: "#111827",
-                  marginBottom: 8,
-                }}
-              >
+              <Text style={{ fontSize: 14, fontWeight: "800", color: "#111827", marginBottom: 8 }}>
                 Full Name
               </Text>
               <TextInput
@@ -164,75 +131,29 @@ export default function SignupScreen() {
                 onChangeText={setFullName}
                 placeholder="Your full name"
                 placeholderTextColor="#9ca3af"
-                style={{
-                  borderWidth: 1,
-                  borderColor: "#e5e7eb",
-                  borderRadius: 16,
-                  paddingHorizontal: 14,
-                  paddingVertical: 14,
-                  fontSize: 16,
-                  color: "#111827",
-                  backgroundColor: "#fff",
-                  marginBottom: 16,
-                }}
+                style={inputStyle}
               />
 
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "800",
-                  color: "#111827",
-                  marginBottom: 8,
-                }}
-              >
-                Email
-              </Text>
+              <Text style={labelStyle}>Email</Text>
               <TextInput
                 value={email}
                 onChangeText={setEmail}
-                placeholder="you@example.com"
+                placeholder="yourrealemail@gmail.com"
                 placeholderTextColor="#9ca3af"
                 autoCapitalize="none"
+                autoCorrect={false}
                 keyboardType="email-address"
-                style={{
-                  borderWidth: 1,
-                  borderColor: "#e5e7eb",
-                  borderRadius: 16,
-                  paddingHorizontal: 14,
-                  paddingVertical: 14,
-                  fontSize: 16,
-                  color: "#111827",
-                  backgroundColor: "#fff",
-                  marginBottom: 16,
-                }}
+                style={inputStyle}
               />
 
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "800",
-                  color: "#111827",
-                  marginBottom: 8,
-                }}
-              >
-                Password
-              </Text>
+              <Text style={labelStyle}>Password</Text>
               <TextInput
                 value={password}
                 onChangeText={setPassword}
                 placeholder="Create password"
                 placeholderTextColor="#9ca3af"
                 secureTextEntry
-                style={{
-                  borderWidth: 1,
-                  borderColor: "#e5e7eb",
-                  borderRadius: 16,
-                  paddingHorizontal: 14,
-                  paddingVertical: 14,
-                  fontSize: 16,
-                  color: "#111827",
-                  backgroundColor: "#fff",
-                }}
+                style={[inputStyle, { marginBottom: 0 }]}
               />
 
               <Pressable
@@ -244,39 +165,17 @@ export default function SignupScreen() {
                   borderRadius: 18,
                   paddingVertical: 16,
                   alignItems: "center",
-                  justifyContent: "center",
                   opacity: loading ? 0.7 : 1,
                 }}
               >
                 {loading ? (
                   <ActivityIndicator color="#ffffff" />
                 ) : (
-                  <Text
-                    style={{
-                      color: "#ffffff",
-                      fontSize: 16,
-                      fontWeight: "900",
-                    }}
-                  >
+                  <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "900" }}>
                     Sign Up
                   </Text>
                 )}
               </Pressable>
-
-              <Pressable
-  onPress={() => router.push("/auth/claim-imported-account")}
-  style={{
-    marginTop: 12,
-    paddingVertical: 14,
-    borderRadius: 18,
-    alignItems: "center",
-    backgroundColor: "#eef4ff",
-  }}
->
-  <Text style={{ fontWeight: "800", color: "#3556a8" }}>
-    I was added by my company
-  </Text>
-</Pressable>
 
               <Pressable
                 onPress={() => router.replace("/auth/login")}
@@ -287,18 +186,11 @@ export default function SignupScreen() {
                   borderRadius: 18,
                   paddingVertical: 15,
                   alignItems: "center",
-                  justifyContent: "center",
                   backgroundColor: "#fff",
                 }}
               >
-                <Text
-                  style={{
-                    color: "#111827",
-                    fontSize: 15,
-                    fontWeight: "800",
-                  }}
-                >
-                  Already have an account? Log In
+                <Text style={{ color: "#111827", fontSize: 15, fontWeight: "800" }}>
+                  Already verified? Log In
                 </Text>
               </Pressable>
             </View>
@@ -308,3 +200,22 @@ export default function SignupScreen() {
     </SafeAreaView>
   );
 }
+
+const labelStyle = {
+  fontSize: 14,
+  fontWeight: "800" as const,
+  color: "#111827",
+  marginBottom: 8,
+};
+
+const inputStyle = {
+  borderWidth: 1,
+  borderColor: "#e5e7eb",
+  borderRadius: 16,
+  paddingHorizontal: 14,
+  paddingVertical: 14,
+  fontSize: 16,
+  color: "#111827",
+  backgroundColor: "#fff",
+  marginBottom: 16,
+};

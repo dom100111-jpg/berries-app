@@ -23,14 +23,7 @@ import * as VideoThumbnails from "expo-video-thumbnails";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
 import { useVideoPlayer, VideoView } from "expo-video";
-import {
-  AudioModule,
-  RecordingPresets,
-  setAudioModeAsync,
-  useAudioPlayer,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
+import { Audio } from "expo-av";
 import { supabase } from "../../../../src/lib/supabase";
 import ConversationHelper, {
   PickedMedia,
@@ -316,9 +309,12 @@ async function resolveAttachmentUrl(attachment?: AttachmentRow | null) {
 
 async function switchToPlaybackMode() {
   try {
-    await setAudioModeAsync({
-      allowsRecording: false,
-      playsInSilentMode: true,
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+      staysActiveInBackground: false,
+      shouldDuckAndroid: true,
+      playThroughEarpieceAndroid: false,
     });
   } catch (error) {
     console.log("AUDIO PLAYBACK MODE ERROR", error);
@@ -398,7 +394,6 @@ function isAudioAttachment(messageKind?: string | null, attachment?: AttachmentR
 
   return kind === "audio" || attachmentKind === "audio" || mime.startsWith("audio/");
 }
-
 function ImageAttachmentView({
   attachment,
   mine,
@@ -411,7 +406,13 @@ function ImageAttachmentView({
 
   if (loading) {
     return (
-      <View style={[styles.imageAttachment, mine && styles.imageAttachmentMine, styles.mediaLoadingBox]}>
+      <View
+        style={[
+          styles.imageAttachment,
+          mine && styles.imageAttachmentMine,
+          styles.mediaLoadingBox,
+        ]}
+      >
         <ActivityIndicator color="#3556a8" />
       </View>
     );
@@ -419,7 +420,13 @@ function ImageAttachmentView({
 
   if (!uri) {
     return (
-      <View style={[styles.imageAttachment, mine && styles.imageAttachmentMine, styles.mediaErrorBox]}>
+      <View
+        style={[
+          styles.imageAttachment,
+          mine && styles.imageAttachmentMine,
+          styles.mediaErrorBox,
+        ]}
+      >
         <Text style={styles.mediaErrorText}>Image unavailable</Text>
       </View>
     );
@@ -437,7 +444,12 @@ function ImageAttachmentView({
         />
       </Pressable>
 
-      <Modal visible={viewerOpen} transparent animationType="fade" onRequestClose={() => setViewerOpen(false)}>
+      <Modal
+        visible={viewerOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setViewerOpen(false)}
+      >
         <Pressable style={styles.viewerOverlay} onPress={() => setViewerOpen(false)}>
           <Image
             source={{ uri }}
@@ -521,7 +533,13 @@ function VideoAttachmentView({
 
   if (loading) {
     return (
-      <View style={[styles.videoAttachmentWrap, mine && styles.videoAttachmentWrapMine, styles.mediaLoadingBox]}>
+      <View
+        style={[
+          styles.videoAttachmentWrap,
+          mine && styles.videoAttachmentWrapMine,
+          styles.mediaLoadingBox,
+        ]}
+      >
         <ActivityIndicator color="#3556a8" />
       </View>
     );
@@ -529,7 +547,13 @@ function VideoAttachmentView({
 
   if (!uri) {
     return (
-      <View style={[styles.videoAttachmentWrap, mine && styles.videoAttachmentWrapMine, styles.mediaErrorBox]}>
+      <View
+        style={[
+          styles.videoAttachmentWrap,
+          mine && styles.videoAttachmentWrapMine,
+          styles.mediaErrorBox,
+        ]}
+      >
         <Text style={styles.mediaErrorText}>Video unavailable</Text>
       </View>
     );
@@ -554,7 +578,10 @@ function VideoAttachmentView({
             />
           </Pressable>
         ) : (
-          <Pressable onPress={handleInlinePlay} style={[styles.videoAttachment, styles.mediaErrorBox]}>
+          <Pressable
+            onPress={handleInlinePlay}
+            style={[styles.videoAttachment, styles.mediaErrorBox]}
+          >
             <Text style={styles.mediaErrorText}>Tap to play video</Text>
           </Pressable>
         )}
@@ -578,7 +605,10 @@ function VideoAttachmentView({
         onRequestClose={() => setFullscreenOpen(false)}
       >
         <View style={styles.viewerOverlay}>
-          <Pressable style={styles.fullscreenCloseButton} onPress={() => setFullscreenOpen(false)}>
+          <Pressable
+            style={styles.fullscreenCloseButton}
+            onPress={() => setFullscreenOpen(false)}
+          >
             <Text style={styles.fullscreenCloseButtonText}>✕</Text>
           </Pressable>
 
@@ -593,6 +623,7 @@ function VideoAttachmentView({
     </>
   );
 }
+
 function AudioAttachmentView({
   attachment,
   mine,
@@ -602,9 +633,17 @@ function AudioAttachmentView({
 }) {
   const { uri, loading } = useResolvedAttachmentUrl(attachment);
   const [playing, setPlaying] = useState(false);
+  const soundRef = useRef<Audio.Sound | null>(null);
   const fileName = attachment?.file_name || "Voice note";
 
-  const player = useAudioPlayer(uri || null);
+  useEffect(() => {
+    return () => {
+      if (soundRef.current) {
+        soundRef.current.unloadAsync().catch(() => {});
+        soundRef.current = null;
+      }
+    };
+  }, []);
 
   const togglePlayback = async () => {
     try {
@@ -616,21 +655,47 @@ function AudioAttachmentView({
       await switchToPlaybackMode();
 
       if (playing) {
-        player.pause();
+        if (soundRef.current) {
+          await soundRef.current.pauseAsync();
+        }
         setPlaying(false);
-      } else {
-        player.play();
-        setPlaying(true);
+        return;
       }
+
+      if (!soundRef.current) {
+        const created = await Audio.Sound.createAsync(
+          { uri },
+          { shouldPlay: false, isMuted: false }
+        );
+
+        soundRef.current = created.sound;
+
+        soundRef.current.setOnPlaybackStatusUpdate((status: any) => {
+          if (status?.didJustFinish) {
+            setPlaying(false);
+            soundRef.current?.setPositionAsync(0).catch(() => {});
+          }
+        });
+      }
+
+      await soundRef.current.playAsync();
+      setPlaying(true);
     } catch (error: any) {
       console.log("AUDIO PLAY ERROR", error);
       Alert.alert("Audio failed", error?.message || "Could not play audio.");
+      setPlaying(false);
     }
   };
 
   if (loading) {
     return (
-      <View style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine, styles.mediaLoadingBoxSmall]}>
+      <View
+        style={[
+          styles.audioAttachmentWrap,
+          mine && styles.audioAttachmentWrapMine,
+          styles.mediaLoadingBoxSmall,
+        ]}
+      >
         <ActivityIndicator color="#3556a8" />
       </View>
     );
@@ -644,7 +709,10 @@ function AudioAttachmentView({
         </View>
 
         <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
+          <Text
+            numberOfLines={1}
+            style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}
+          >
             {fileName}
           </Text>
           <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
@@ -665,7 +733,10 @@ function AudioAttachmentView({
       </View>
 
       <View style={{ flex: 1 }}>
-        <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
+        <Text
+          numberOfLines={1}
+          style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}
+        >
           {fileName}
         </Text>
         <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
@@ -731,7 +802,7 @@ function Bubble({
           }).start();
         },
       }),
-    [mine, onReply]
+    [mine, onReply, translateX]
   );
 
   return (
@@ -755,22 +826,22 @@ function Bubble({
         ) : null}
 
         <View style={[styles.messageWrap, mine ? styles.messageWrapMine : styles.messageWrapOther]}>
-         {!mine ? (
-  <View style={styles.announcementSenderRow}>
-    <View style={styles.announcementMicBadge}>
-      <Text style={styles.announcementMicBadgeText}>🎤</Text>
-    </View>
-    <Text style={styles.senderName}>{senderName}</Text>
-  </View>
-) : null}
+          {!mine ? (
+            <View style={styles.announcementSenderRow}>
+              <View style={styles.announcementMicBadge}>
+                <Text style={styles.announcementMicBadgeText}>🎤</Text>
+              </View>
+              <Text style={styles.senderName}>{senderName}</Text>
+            </View>
+          ) : null}
 
-<Pressable onLongPress={onLongCopy} delayLongPress={260}>
-  <View
-    style={[
-      styles.bubble,
-      mine ? styles.bubbleMine : styles.announcementBubbleOther,
-    ]}
-  >
+          <Pressable onLongPress={onLongCopy} delayLongPress={260}>
+            <View
+              style={[
+                styles.bubble,
+                mine ? styles.bubbleMine : styles.announcementBubbleOther,
+              ]}
+            >
               {!!repliedPreview && (
                 <View style={[styles.replyPreviewBox, mine && styles.replyPreviewBoxMine]}>
                   <Text numberOfLines={1} style={styles.replyPreviewText}>
@@ -780,9 +851,7 @@ function Bubble({
               )}
 
               {hasBody && (
-                <Text style={[styles.bodyText, mine && styles.bodyTextMine]}>
-                  {body}
-                </Text>
+                <Text style={[styles.bodyText, mine && styles.bodyTextMine]}>{body}</Text>
               )}
 
               {hasAttachment && (
@@ -797,7 +866,10 @@ function Bubble({
                     <Pressable
                       onPress={async () => {
                         try {
-                          const localUri = await downloadAttachmentToLocalFile(attachment, "pdf");
+                          const localUri = await downloadAttachmentToLocalFile(
+                            attachment,
+                            "pdf"
+                          );
 
                           if (localUri) {
                             await Linking.openURL(localUri);
@@ -850,24 +922,26 @@ function Bubble({
   );
 }
 export default function ConversationChatScreen() {
-const params = useLocalSearchParams<{
-  conversationId?: string | string[];
-}>();
+  const params = useLocalSearchParams<{
+    conversationId?: string | string[];
+  }>();
 
-const passedConversationId = Array.isArray(params.conversationId)
-  ? params.conversationId[0]
-  : params.conversationId;
+  const passedConversationId = Array.isArray(params.conversationId)
+    ? params.conversationId[0]
+    : params.conversationId;
 
   const listRef = useRef<FlatList<any> | null>(null);
   const channelRef = useRef<any>(null);
+  const recordingRef = useRef<Audio.Recording | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [errorText, setErrorText] = useState("");
 
   const [currentUserId, setCurrentUserId] = useState("");
-  const [conversationId, setConversationId] = useState(passedConversationId || "");
+  const [conversationId] = useState(passedConversationId || "");
   const [conversation, setConversation] = useState<ConversationRow | null>(null);
   const [membership, setMembership] = useState<MembershipRow | null>(null);
   const [profilesById, setProfilesById] = useState<Record<string, ProfileRow>>({});
@@ -882,85 +956,77 @@ const passedConversationId = Array.isArray(params.conversationId)
   const [translatingMessageId, setTranslatingMessageId] = useState("");
   const [replyingTo, setReplyingTo] = useState<MessageWithAttachment | null>(null);
 
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(audioRecorder);
+  const canPost = useMemo(() => {
+    if (conversation?.is_locked) return false;
+    if (conversation?.is_archived) return false;
+    if (membership?.is_active === false) return false;
 
-const canPost = useMemo(() => {
-  if (conversation?.is_locked) return false;
-  if (conversation?.is_archived) return false;
-  if (membership?.is_active === false) return false;
+    // Announcement screen:
+    // only managers/admins who can manage can post announcements
+    if (membership?.can_manage !== true) return false;
 
-  // Announcement screen:
-  // only managers/admins who can manage can post announcements
-  if (membership?.can_manage !== true) return false;
+    return true;
+  }, [
+    conversation?.is_locked,
+    conversation?.is_archived,
+    membership?.is_active,
+    membership?.can_manage,
+  ]);
 
-  return true;
-}, [
-  conversation?.is_locked,
-  conversation?.is_archived,
-  membership?.is_active,
-  membership?.can_manage,
-]);
+  const loadMessages = useCallback(
+    async (activeConversationId: string, companyId: string) => {
+      if (!activeConversationId) return;
 
- const loadMessages = useCallback(
-  async (activeConversationId: string, companyId: string) => {
-    if (!activeConversationId) return;
-
-    const { data: messageRows, error: messageError } = await supabase
-      .from("work_messages")
-      .select(
-        "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
-      )
-      .eq("conversation_id", activeConversationId)
-      .eq("company_id", companyId)
-      .order("created_at", { ascending: true });
-
-    if (messageError) throw messageError;
-
-    const safeMessages = (messageRows as MessageRow[]) || [];
-    const messageIds = safeMessages.map((item) => item.id);
-
-    const attachmentsByMessageId: Record<string, AttachmentRow> = {};
-
-    if (messageIds.length > 0) {
-      const { data: attachmentRows, error: attachmentError } = await supabase
-        .from("work_message_attachments")
+      const { data: messageRows, error: messageError } = await supabase
+        .from("work_messages")
         .select(
-          "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
+          "id, conversation_id, company_id, sender_user_id, sender_company_member_id, parent_message_id, message_kind, body, is_edited, is_deleted, created_at, updated_at"
         )
-        .in("message_id", messageIds)
-        .eq("conversation_id", activeConversationId);
+        .eq("conversation_id", activeConversationId)
+        .eq("company_id", companyId)
+        .order("created_at", { ascending: true });
 
-      if (attachmentError) throw attachmentError;
+      if (messageError) throw messageError;
 
-      for (const row of (attachmentRows as AttachmentRow[]) || []) {
-        if (!attachmentsByMessageId[row.message_id]) {
-          attachmentsByMessageId[row.message_id] = row;
+      const safeMessages = (messageRows as MessageRow[]) || [];
+      const messageIds = safeMessages.map((item) => item.id);
+
+      const attachmentsByMessageId: Record<string, AttachmentRow> = {};
+
+      if (messageIds.length > 0) {
+        const { data: attachmentRows, error: attachmentError } = await supabase
+          .from("work_message_attachments")
+          .select(
+            "id, message_id, conversation_id, company_id, attachment_kind, file_name, mime_type, file_size_bytes, storage_bucket, storage_path, public_url, created_at"
+          )
+          .in("message_id", messageIds)
+          .eq("conversation_id", activeConversationId);
+
+        if (attachmentError) throw attachmentError;
+
+        for (const row of (attachmentRows as AttachmentRow[]) || []) {
+          if (!attachmentsByMessageId[row.message_id]) {
+            attachmentsByMessageId[row.message_id] = row;
+          }
         }
       }
-    }
 
-    const merged: MessageWithAttachment[] = safeMessages.map((msg) => ({
-      ...msg,
-      attachment: attachmentsByMessageId[msg.id] || null,
-    }));
+      const merged: MessageWithAttachment[] = safeMessages.map((msg) => ({
+        ...msg,
+        attachment: attachmentsByMessageId[msg.id] || null,
+      }));
 
-    setMessages(merged);
+      setMessages(merged);
 
-    // IMPORTANT:
-    // Load every sender profile found in the conversation messages
-    const senderIds = Array.from(
-      new Set(
-        safeMessages
-          .map((item) => String(item.sender_user_id || "").trim())
-          .filter(Boolean)
-      )
-    ) as string[];
+      const senderIds = Array.from(
+        new Set(
+          safeMessages
+            .map((item) => String(item.sender_user_id || "").trim())
+            .filter(Boolean)
+        )
+      ) as string[];
 
-    if (senderIds.length > 0) {
-      const missingSenderIds = senderIds.filter((id) => !profilesById[id]);
-
-      if (missingSenderIds.length > 0) {
+      if (senderIds.length > 0) {
         const { data: senderProfiles, error: senderProfilesError } = await supabase
           .from("profiles")
           .select("id, full_name, avatar_url")
@@ -976,103 +1042,112 @@ const canPost = useMemo(() => {
           return next;
         });
       }
-    }
-  },
-  []
-);
-const loadConversation = useCallback(async () => {
-  try {
-    setErrorText("");
+    },
+    []
+  );
 
-    if (!conversationId) {
-      setErrorText("Missing conversation id.");
-      setLoading(false);
-      return;
-    }
+  const loadConversation = useCallback(async () => {
+    try {
+      setErrorText("");
 
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError) throw authError;
-
-    const user = authData.user;
-    if (!user) {
-      router.replace("/auth/login");
-      return;
-    }
-
-    setCurrentUserId(user.id);
-
-    const { data: memberRow, error: memberError } = await supabase
-      .from("work_conversation_current_memberships")
-      .select("*")
-      .eq("conversation_id", conversationId)
-      .eq("user_id", user.id)
-      .limit(1)
-      .maybeSingle();
-
-    if (memberError) throw memberError;
-
-    const safeMembership = (memberRow as MembershipRow | null) || null;
-    if (!safeMembership) {
-    setErrorText("You do not belong to this conversation.");
-      setLoading(false);
-      return;
-    }
-
-    setMembership(safeMembership);
-
-    const { data: convoRow, error: convoError } = await supabase
-      .from("work_conversations")
-      .select("*")
-      .eq("id", conversationId)
-      .limit(1)
-      .maybeSingle();
-
-    if (convoError) throw convoError;
-
-    const safeConversation = (convoRow as ConversationRow | null) || null;
-    setConversation(safeConversation);
-
-    const peopleIds = Array.from(
-      new Set(
-        [
-          safeMembership.manager_user_id,
-          safeMembership.employee_user_id,
-          safeConversation?.manager_user_id,
-          safeConversation?.employee_user_id,
-          user.id,
-        ].filter(Boolean)
-      )
-    ) as string[];
-
-    if (peopleIds.length > 0) {
-      const { data: profileRows, error: profileError } = await supabase
-        .from("profiles")
-        .select("id, full_name, avatar_url")
-        .in("id", peopleIds);
-
-      if (profileError) throw profileError;
-
-      const map: Record<string, ProfileRow> = {};
-      for (const row of (profileRows as ProfileRow[]) || []) {
-        map[row.id] = row;
+      if (!conversationId) {
+        setErrorText("Missing conversation id.");
+        setLoading(false);
+        return;
       }
-      setProfilesById(map);
-    } else {
-      setProfilesById({});
-    }
 
-    await loadMessages(conversationId, safeMembership.company_id);
-  } catch (error: any) {
-    console.error("conversation load error:", error);
-    setErrorText(error?.message || "Failed to load conversation.");
-  } finally {
-    setLoading(false);
-  }
-}, [conversationId, loadMessages]);
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) throw authError;
+
+      const user = authData.user;
+      if (!user) {
+        router.replace("/auth/login");
+        return;
+      }
+
+      setCurrentUserId(user.id);
+
+      const { data: memberRow, error: memberError } = await supabase
+        .from("work_conversation_current_memberships")
+        .select("*")
+        .eq("conversation_id", conversationId)
+        .eq("user_id", user.id)
+        .limit(1)
+        .maybeSingle();
+
+      if (memberError) throw memberError;
+
+      const safeMembership = (memberRow as MembershipRow | null) || null;
+      if (!safeMembership) {
+        setErrorText("You do not belong to this conversation.");
+        setLoading(false);
+        return;
+      }
+
+      setMembership(safeMembership);
+
+      const { data: convoRow, error: convoError } = await supabase
+        .from("work_conversations")
+        .select("*")
+        .eq("id", conversationId)
+        .limit(1)
+        .maybeSingle();
+
+      if (convoError) throw convoError;
+
+      const safeConversation = (convoRow as ConversationRow | null) || null;
+      setConversation(safeConversation);
+
+      const peopleIds = Array.from(
+        new Set(
+          [
+            safeMembership.manager_user_id,
+            safeMembership.employee_user_id,
+            safeConversation?.manager_user_id,
+            safeConversation?.employee_user_id,
+            user.id,
+          ].filter(Boolean)
+        )
+      ) as string[];
+
+      if (peopleIds.length > 0) {
+        const { data: profileRows, error: profileError } = await supabase
+          .from("profiles")
+          .select("id, full_name, avatar_url")
+          .in("id", peopleIds);
+
+        if (profileError) throw profileError;
+
+        const map: Record<string, ProfileRow> = {};
+        for (const row of (profileRows as ProfileRow[]) || []) {
+          map[row.id] = row;
+        }
+        setProfilesById((prev) => ({ ...prev, ...map }));
+      } else {
+        setProfilesById({});
+      }
+
+      await loadMessages(conversationId, safeMembership.company_id);
+    } catch (error: any) {
+      console.error("conversation load error:", error);
+      setErrorText(error?.message || "Failed to load conversation.");
+    } finally {
+      setLoading(false);
+    }
+  }, [conversationId, loadMessages]);
 
   useEffect(() => {
     loadConversation();
   }, [loadConversation]);
+
+  useEffect(() => {
+    return () => {
+      if (recordingRef.current) {
+        recordingRef.current.stopAndUnloadAsync().catch(() => {});
+        recordingRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!conversationId || !membership?.company_id) return;
@@ -1156,24 +1231,6 @@ const loadConversation = useCallback(async () => {
     return String(parsed?.translated || "").trim();
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const permission = await AudioModule.requestRecordingPermissionsAsync();
-        if (!permission.granted) {
-          Alert.alert("Permission needed", "Please allow microphone access first.");
-        }
-
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          allowsRecording: true,
-        });
-      } catch (error: any) {
-        console.log("audio init error:", error?.message || error);
-      }
-    })();
-  }, []);
-
   const sendTextMessage = useCallback(
     async (body: string) => {
       try {
@@ -1244,9 +1301,7 @@ const loadConversation = useCallback(async () => {
 
         setUploadingMedia(true);
 
-        const cleanName =
-          String(media.name || "").trim() || `${media.kind}-${Date.now()}`;
-
+        const cleanName = String(media.name || "").trim() || `${media.kind}-${Date.now()}`;
         const safeName = cleanName.replace(/[^\w.\-]+/g, "_");
 
         const path = `company-chat/${conversationId}/${currentUserId}/${Date.now()}-${safeName}`;
@@ -1296,9 +1351,7 @@ const loadConversation = useCallback(async () => {
             : "video";
 
         const bodyValue =
-          media.kind === "document" || media.kind === "audio"
-            ? safeName
-            : null;
+          media.kind === "document" || media.kind === "audio" ? safeName : null;
 
         const { data: insertedMessage, error: insertMessageError } = await supabase
           .from("work_messages")
@@ -1316,7 +1369,8 @@ const loadConversation = useCallback(async () => {
           .single();
 
         if (insertMessageError) throw insertMessageError;
-                const { data: insertedAttachment, error: attachmentError } = await supabase
+
+        const { data: insertedAttachment, error: attachmentError } = await supabase
           .from("work_message_attachments")
           .insert({
             message_id: insertedMessage.id,
@@ -1381,54 +1435,74 @@ const loadConversation = useCallback(async () => {
         return;
       }
 
-      if (recorderState.isRecording) {
-        await audioRecorder.stop();
-        await setAudioModeAsync({
-          allowsRecording: false,
-          playsInSilentMode: true,
+      if (isRecordingAudio && recordingRef.current) {
+        const activeRecording = recordingRef.current;
+
+        await activeRecording.stopAndUnloadAsync();
+
+        const uri = activeRecording.getURI();
+        recordingRef.current = null;
+        setIsRecordingAudio(false);
+
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          staysActiveInBackground: false,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
         });
 
-        const uri = audioRecorder.uri;
         if (!uri) {
           Alert.alert("Audio failed", "No audio file was created.");
           return;
         }
 
-        const fileName = `voice-${Date.now()}.m4a`;
-
         await handlePickMedia({
           kind: "audio",
           uri,
-          name: fileName,
+          name: `voice-${Date.now()}.m4a`,
           mimeType: "audio/m4a",
         });
 
-        await audioRecorder.prepareToRecordAsync();
         return;
       }
 
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
+      const permission = await Audio.requestPermissionsAsync();
+
+      if (!permission.granted) {
+        Alert.alert("Permission needed", "Please allow microphone access first.");
+        return;
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: false,
       });
 
-      await audioRecorder.prepareToRecordAsync();
-      await audioRecorder.record();
+      const recording = new Audio.Recording();
+      await recording.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      await recording.startAsync();
+
+      recordingRef.current = recording;
+      setIsRecordingAudio(true);
     } catch (error: any) {
       console.log("REPORTING RECORD DEBUG ERROR", error);
+      recordingRef.current = null;
+      setIsRecordingAudio(false);
       Alert.alert("Audio failed", error?.message || "Could not record audio.");
     }
   }, [
-    audioRecorder,
-    recorderState.isRecording,
     conversationId,
     currentUserId,
     membership?.company_id,
     canPost,
     handlePickMedia,
+    isRecordingAudio,
   ]);
-
-  const otherPersonId = useMemo(() => {
+    const otherPersonId = useMemo(() => {
     const ids = [
       membership?.manager_user_id,
       membership?.employee_user_id,
@@ -1445,20 +1519,20 @@ const loadConversation = useCallback(async () => {
     currentUserId,
   ]);
 
-const otherPerson = useMemo(() => {
-  if (!otherPersonId) {
-    return {
-      name: "Conversation",
-      avatarUrl: "",
-    };
-  }
+  const otherPerson = useMemo(() => {
+    if (!otherPersonId) {
+      return {
+        name: "Conversation",
+        avatarUrl: "",
+      };
+    }
 
-  const row = profilesById[otherPersonId];
-  return {
-    name: row?.full_name || "Conversation",
-    avatarUrl: getPublicAvatarUrl(row?.avatar_url || ""),
-  };
-}, [otherPersonId, profilesById]);
+    const row = profilesById[otherPersonId];
+    return {
+      name: row?.full_name || "Conversation",
+      avatarUrl: getPublicAvatarUrl(row?.avatar_url || ""),
+    };
+  }, [otherPersonId, profilesById]);
 
   const targetLangLabel = useMemo(() => {
     return LANGUAGE_OPTIONS.find((item) => item.code === targetLang)?.label || targetLang;
@@ -1546,16 +1620,16 @@ const otherPerson = useMemo(() => {
       const msg = item.item as MessageWithAttachment;
       const mine = msg.sender_user_id === currentUserId;
 
-     const senderProfile = profilesById[msg.sender_user_id];
+      const senderProfile = profilesById[msg.sender_user_id];
 
-const senderName = mine
-  ? "You"
-  : String(senderProfile?.full_name || "").trim() ||
-    `Member ${String(msg.sender_user_id || "").slice(0, 4)}`;
+      const senderName = mine
+        ? "You"
+        : String(senderProfile?.full_name || "").trim() ||
+          `Member ${String(msg.sender_user_id || "").slice(0, 4)}`;
 
-const senderAvatarUrl = mine
-  ? null
-  : getPublicAvatarUrl(senderProfile?.avatar_url || "");
+      const senderAvatarUrl = mine
+        ? null
+        : getPublicAvatarUrl(senderProfile?.avatar_url || "");
 
       const repliedMessage = msg.parent_message_id ? messagesById[msg.parent_message_id] : null;
       const repliedPreview =
@@ -1586,7 +1660,6 @@ const senderAvatarUrl = mine
     [
       currentUserId,
       profilesById,
-      otherPerson.name,
       messageTranslations,
       translatingMessageId,
       handleTranslateMessage,
@@ -1600,7 +1673,7 @@ const senderAvatarUrl = mine
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.centerBox}>
           <ActivityIndicator color="#3556a8" />
-         <Text style={styles.loadingText}>Loading conversation...</Text>
+          <Text style={styles.loadingText}>Loading conversation...</Text>
         </View>
       </SafeAreaView>
     );
@@ -1669,26 +1742,25 @@ const senderAvatarUrl = mine
 
           <View style={styles.stickyHeader}>
             <View style={styles.topBar}>
-              <Pressable
-  onPress={() => router.back()}
-  style={styles.topPill}
->
-  <Text style={styles.topPillText}>‹ Back</Text>
-</Pressable>
+              <Pressable onPress={() => router.back()} style={styles.topPill}>
+                <Text style={styles.topPillText}>‹ Back</Text>
+              </Pressable>
 
               <View style={styles.titleCenterWrap}>
- <Text style={styles.topTitle}>Announcements</Text>
+                <Text style={styles.topTitle}>Announcements</Text>
 
-<Text numberOfLines={1} style={styles.topInlineName}>
-  {conversation?.title?.trim() || "Company Announcement Board"}
-</Text>
+                <Text numberOfLines={1} style={styles.topInlineName}>
+                  {conversation?.title?.trim() || "Company Announcement Board"}
+                </Text>
 
-  <Text numberOfLines={1} style={styles.topInlineName}>
-    {conversation?.conversation_type === "direct_message"
-      ? otherPerson.name
-      : conversation?.title?.trim() || conversation?.description?.trim() || "Conversation"}
-  </Text>
-</View>
+                <Text numberOfLines={1} style={styles.topInlineName}>
+                  {conversation?.conversation_type === "direct_message"
+                    ? otherPerson.name
+                    : conversation?.title?.trim() ||
+                      conversation?.description?.trim() ||
+                      "Conversation"}
+                </Text>
+              </View>
 
               <Pressable
                 onPress={() => setShowLangPicker(true)}
@@ -1730,6 +1802,12 @@ const senderAvatarUrl = mine
                 <Pressable onPress={() => setReplyingTo(null)} style={styles.replyComposerClose}>
                   <Text style={styles.replyComposerCloseText}>✕</Text>
                 </Pressable>
+              </View>
+            ) : null}
+
+            {isRecordingAudio ? (
+              <View style={styles.recordingBox}>
+                <Text style={styles.recordingText}>Recording voice note...</Text>
               </View>
             ) : null}
 
@@ -1934,34 +2012,34 @@ const styles = StyleSheet.create({
   messageWrapOther: {
     alignItems: "flex-start",
   },
-announcementSenderRow: {
-  flexDirection: "row",
-  alignItems: "center",
-  marginBottom: 6,
-  marginLeft: 2,
-},
+  announcementSenderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 6,
+    marginLeft: 2,
+  },
 
-announcementMicBadge: {
-  width: 22,
-  height: 22,
-  borderRadius: 11,
-  alignItems: "center",
-  justifyContent: "center",
-  backgroundColor: "#fff7ed",
-  borderWidth: 1,
-  borderColor: "#fdba74",
-  marginRight: 6,
-},
+  announcementMicBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#fff7ed",
+    borderWidth: 1,
+    borderColor: "#fdba74",
+    marginRight: 6,
+  },
 
-announcementMicBadgeText: {
-  fontSize: 11,
-},
+  announcementMicBadgeText: {
+    fontSize: 11,
+  },
 
-announcementBubbleOther: {
-  backgroundColor: "#fffaf3",
-  borderColor: "#fed7aa",
-  borderBottomLeftRadius: 8,
-},
+  announcementBubbleOther: {
+    backgroundColor: "#fffaf3",
+    borderColor: "#fed7aa",
+    borderBottomLeftRadius: 8,
+  },
   senderName: {
     color: "#5b72a8",
     fontSize: 11,
@@ -2282,6 +2360,20 @@ announcementBubbleOther: {
   replyComposerCloseText: {
     color: "#3556a8",
     fontSize: 13,
+    fontWeight: "900",
+  },
+  recordingBox: {
+    backgroundColor: "#eef5ff",
+    borderWidth: 1,
+    borderColor: "#cfe0ff",
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  recordingText: {
+    color: "#3556a8",
+    fontSize: 12,
     fontWeight: "900",
   },
   readOnlyBox: {
