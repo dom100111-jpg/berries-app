@@ -55,7 +55,6 @@
     "react-native-svg": "15.12.1",
     "react-native-web": "~0.21.2",
     "react-native-webview": "13.15.0",
-    "undefined": "expo-av/peer-legacy",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
