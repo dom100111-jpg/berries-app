@@ -6,6 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+
     "plugins": [
       "expo-router",
       "expo-web-browser",
@@ -13,14 +14,18 @@
       "expo-audio",
       "expo-mail-composer",
       "expo-localization",
-      "expo-asset",
-      "expo-sharing",
-      "expo-status-bar"
+      "expo-asset"
     ],
+
     "scheme": "berries",
+
     "ios": {
-      "supportsTablet": true,
-      "bundleIdentifier": "com.anonymous.berrieswork",
+  "supportsTablet": true,
+  "bundleIdentifier": "com.anonymous.berrieswork",
+
+  "config": {
+    "googleMapsApiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
+  },
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Allow Berries Work to verify your clock-in and clock-out location.",
         "NSCameraUsageDescription": "Allow Berries Work to take a selfie for clock-in and clock-out proof.",
@@ -28,6 +33,7 @@
         "ITSAppUsesNonExemptEncryption": false
       }
     },
+
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -47,6 +53,7 @@
         "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
+
     "extra": {
       "router": {},
       "eas": {
@@ -56,7 +63,9 @@
       "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71",
       "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
     },
+
     "runtimeVersion": "1.0.0",
+
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",

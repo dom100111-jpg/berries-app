@@ -1,16 +1,16 @@
-// src/components/transport/TransportLiveMap.tsx
+// src/components/transport/TransportLiveMapCore.tsx
 
+import { MaterialCommunityIcons } from "@expo/vector-icons";
 import React, { forwardRef, useImperativeHandle, useMemo, useRef } from "react";
-import {
-  Platform,
-  Pressable,
-  StyleProp,
-  StyleSheet,
-  Text,
-  View,
-  ViewStyle,
-} from "react-native";
-import MapView, { Marker, Polyline, PROVIDER_GOOGLE, Region } from "react-native-maps";
+import { Platform, StyleProp, StyleSheet, View, ViewStyle } from "react-native";
+import MapView, {
+  Marker,
+  Polyline,
+  PROVIDER_GOOGLE,
+  Region,
+} from "react-native-maps";
+
+import { BERRIES_CLIENT_MAP_STYLE } from "../../BerriesMap/BerriesMapStyles";
 
 export type TransportMapPoint = {
   latitude: number;
@@ -72,33 +72,19 @@ const DEFAULT_POINT: TransportMapPoint = {
   longitude: 120.6736,
 };
 
-function isValidPoint(point?: TransportMapPoint | null) {
-  if (!point) return false;
-  if (!Number.isFinite(point.latitude)) return false;
-  if (!Number.isFinite(point.longitude)) return false;
-  if (Math.abs(point.latitude) > 90) return false;
-  if (Math.abs(point.longitude) > 180) return false;
-  if (point.latitude === 0 && point.longitude === 0) return false;
-  return true;
-}
-
-function safePoint(point?: TransportMapPoint | null) {
-  return isValidPoint(point) ? point : null;
-}
-
-function makeRegion(point: TransportMapPoint): Region {
+function regionFromPoint(point: TransportMapPoint): Region {
   return {
     latitude: point.latitude,
     longitude: point.longitude,
-    latitudeDelta: 0.018,
-    longitudeDelta: 0.018,
+    latitudeDelta: 0.035,
+    longitudeDelta: 0.035,
   };
 }
 
-function bearing(a: TransportMapPoint, b: TransportMapPoint) {
-  const lat1 = (a.latitude * Math.PI) / 180;
-  const lat2 = (b.latitude * Math.PI) / 180;
-  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
+function bearing(from: TransportMapPoint, to: TransportMapPoint) {
+  const lat1 = (from.latitude * Math.PI) / 180;
+  const lat2 = (to.latitude * Math.PI) / 180;
+  const dLng = ((to.longitude - from.longitude) * Math.PI) / 180;
 
   const y = Math.sin(dLng) * Math.cos(lat2);
   const x =
@@ -108,21 +94,15 @@ function bearing(a: TransportMapPoint, b: TransportMapPoint) {
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
-function routeCenter(a: TransportMapPoint, b: TransportMapPoint): TransportMapPoint {
-  return {
-    latitude: a.latitude + (b.latitude - a.latitude) * 0.35,
-    longitude: a.longitude + (b.longitude - a.longitude) * 0.35,
-  };
-}
-
 const TransportLiveMap = forwardRef<TransportLiveMapHandle, Props>(
   (
     {
+      styleMode = "silver",
       initialPoint,
       pickupPoint,
       dropoffPoint,
-      nearbyDrivers = [],
-      cars = [],
+      nearbyDrivers,
+      cars,
       driverToPickupRoute = [],
       pickupToDropoffRoute = [],
       activeRoute = [],
@@ -138,40 +118,21 @@ const TransportLiveMap = forwardRef<TransportLiveMapHandle, Props>(
   ) => {
     const mapRef = useRef<MapView | null>(null);
 
-    const allCars = useMemo(() => (cars.length ? cars : nearbyDrivers), [cars, nearbyDrivers]);
+    const startPoint = initialPoint || pickupPoint || dropoffPoint || DEFAULT_POINT;
+    const mapCars = cars || nearbyDrivers || [];
 
-    const startPoint = useMemo(() => {
-      return (
-        safePoint(initialPoint) ||
-        safePoint(pickupPoint) ||
-        safePoint(allCars[0]?.point) ||
-        DEFAULT_POINT
-      );
-    }, [initialPoint, pickupPoint, allCars]);
-
-    const safeDriverToPickupRoute = useMemo(
-      () => driverToPickupRoute.filter(isValidPoint),
-      [driverToPickupRoute]
-    );
-
-    const safePickupToDropoffRoute = useMemo(
-      () => pickupToDropoffRoute.filter(isValidPoint),
-      [pickupToDropoffRoute]
-    );
-
-    const safeActiveRoute = useMemo(
-      () => activeRoute.filter(isValidPoint),
-      [activeRoute]
-    );
+    const silverStyle = useMemo(() => {
+      if (styleMode === "original") return undefined;
+      return BERRIES_CLIENT_MAP_STYLE;
+    }, [styleMode]);
 
     useImperativeHandle(ref, () => ({
       recenter() {
-        mapRef.current?.animateToRegion(makeRegion(startPoint), 900);
+        const point = initialPoint || pickupPoint || dropoffPoint || DEFAULT_POINT;
+        mapRef.current?.animateToRegion(regionFromPoint(point), 650);
       },
 
-      focusPoint(point, zoom = 17) {
-        if (!isValidPoint(point)) return;
-
+      focusPoint(point: TransportMapPoint, zoom = 16) {
         mapRef.current?.animateCamera(
           {
             center: point,
@@ -179,43 +140,35 @@ const TransportLiveMap = forwardRef<TransportLiveMapHandle, Props>(
             pitch: 0,
             heading: 0,
           },
+          { duration: 650 }
+        );
+      },
+
+      focusRoute(start: TransportMapPoint, end: TransportMapPoint) {
+        mapRef.current?.fitToCoordinates([start, end], {
+          edgePadding: {
+            top: 140,
+            left: 45,
+            right: 45,
+            bottom: 300,
+          },
+          animated: true,
+        });
+      },
+
+      followCar(car: TransportMapPoint, target?: TransportMapPoint | null) {
+        mapRef.current?.animateCamera(
+          {
+            center: car,
+            zoom: 17,
+            pitch: 65,
+            heading: target ? bearing(car, target) : 0,
+          },
           { duration: 900 }
         );
       },
 
-      focusRoute(start, end) {
-        if (!isValidPoint(start) || !isValidPoint(end)) return;
-
-        mapRef.current?.animateCamera(
-          {
-            center: routeCenter(start, end),
-            heading: bearing(start, end),
-            pitch: 45,
-            zoom: 15.8,
-          },
-          { duration: 1000 }
-        );
-      },
-
-      followCar(car, target) {
-        if (!isValidPoint(car)) return;
-
-        const safeTarget = safePoint(target);
-
-        mapRef.current?.animateCamera(
-          {
-            center: safeTarget ? routeCenter(car, safeTarget) : car,
-            heading: safeTarget ? bearing(car, safeTarget) : 0,
-            pitch: 50,
-            zoom: 17,
-          },
-          { duration: 750 }
-        );
-      },
-
       animateCamera(camera, options) {
-        if (!isValidPoint(camera.center)) return;
-
         mapRef.current?.animateCamera(
           {
             center: camera.center,
@@ -223,81 +176,96 @@ const TransportLiveMap = forwardRef<TransportLiveMapHandle, Props>(
             pitch: camera.pitch ?? 0,
             heading: camera.heading ?? 0,
           },
-          { duration: options?.duration ?? 900 }
+          { duration: options?.duration ?? 700 }
         );
       },
     }));
 
     return (
-      <View style={styles.wrap}>
+      <View style={[styles.wrap, containerStyle]}>
         <MapView
           ref={mapRef}
-          provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
           style={styles.map}
-          initialRegion={makeRegion(startPoint)}
-          mapType="standard"
-          showsUserLocation={false}
-          showsMyLocationButton={false}
+          provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
+          initialRegion={regionFromPoint(startPoint)}
+          customMapStyle={silverStyle}
+          showsUserLocation={showUserLocation}
           showsCompass={showCompass}
-          loadingEnabled
+          showsMyLocationButton={false}
+          mapType="standard"
           onMapReady={onMapReady}
           onPanDrag={() => {
             onPanDrag?.();
             onUserMoveMap?.();
           }}
           onPress={(event) => {
-            onMapPress?.(event.nativeEvent.coordinate);
+            const coordinate = event.nativeEvent.coordinate;
+            onMapPress?.({
+              latitude: coordinate.latitude,
+              longitude: coordinate.longitude,
+            });
           }}
         >
-          {safeDriverToPickupRoute.length >= 2 ? (
-            <Polyline coordinates={safeDriverToPickupRoute} strokeWidth={6} strokeColor="#2563eb" />
+          {pickupToDropoffRoute.length > 1 ? (
+            <Polyline
+              coordinates={pickupToDropoffRoute}
+              strokeWidth={5}
+              strokeColor="#0f67ff"
+            />
           ) : null}
 
-          {safePickupToDropoffRoute.length >= 2 ? (
-            <Polyline coordinates={safePickupToDropoffRoute} strokeWidth={7} strokeColor="#111827" />
+          {driverToPickupRoute.length > 1 ? (
+            <Polyline
+              coordinates={driverToPickupRoute}
+              strokeWidth={4}
+              strokeColor="#64748b"
+            />
           ) : null}
 
-          {safeActiveRoute.length >= 2 ? (
-            <Polyline coordinates={safeActiveRoute} strokeWidth={8} strokeColor="#2563eb" />
+          {activeRoute.length > 1 ? (
+            <Polyline
+              coordinates={activeRoute}
+              strokeWidth={5}
+              strokeColor="#0f67ff"
+            />
           ) : null}
 
-          {safePoint(pickupPoint) ? (
-            <Marker coordinate={pickupPoint as TransportMapPoint} title="Pickup">
+          {pickupPoint ? (
+            <Marker coordinate={pickupPoint} title="Pickup">
               <View style={styles.pickupPin}>
-                <View style={styles.pickupDot} />
+                <MaterialCommunityIcons name="map-marker" size={17} color="#ffffff" />
               </View>
             </Marker>
           ) : null}
 
-          {safePoint(dropoffPoint) ? (
-            <Marker coordinate={dropoffPoint as TransportMapPoint} title="Drop-off">
-              <View style={styles.dropoffPin}>
-                <View style={styles.dropoffDot} />
+          {dropoffPoint ? (
+            <Marker coordinate={dropoffPoint} title="Drop-off">
+              <View style={styles.dropPin}>
+                <MaterialCommunityIcons name="flag-checkered" size={15} color="#ffffff" />
               </View>
             </Marker>
           ) : null}
 
-          {allCars.filter((car) => isValidPoint(car.point)).map((car) => (
+          {mapCars.map((car) => (
             <Marker
               key={car.id}
               coordinate={car.point}
               title={car.title || "Driver"}
-              description={car.description}
-              anchor={{ x: 0.5, y: 0.5 }}
-              zIndex={car.active ? 50 : 20}
+              description={car.description || car.etaText || ""}
+              onPress={car.onPress}
             >
-              <Pressable onPress={car.onPress} hitSlop={10}>
-                <View style={styles.carOuter}>
-                  <View style={[styles.vehicleMarker, car.active && styles.vehicleMarkerActive]}>
-                    <Text style={styles.vehicleMarkerIcon}>🚘</Text>
-                  </View>
-                  {!!car.etaText ? (
-                    <View style={styles.etaPill}>
-                      <Text style={styles.etaText}>{car.etaText}</Text>
-                    </View>
-                  ) : null}
+              <View style={[styles.carOuter, car.active && styles.carOuterActive]}>
+                <View style={styles.carInner}>
+                  <MaterialCommunityIcons
+                    name="car"
+                    size={16}
+                    color="#ffffff"
+                    style={{
+                      transform: [{ rotate: `${Number(car.heading || 0)}deg` }],
+                    }}
+                  />
                 </View>
-              </Pressable>
+              </View>
             </Marker>
           ))}
         </MapView>
@@ -311,7 +279,7 @@ export default TransportLiveMap;
 const styles = StyleSheet.create({
   wrap: {
     flex: 1,
-    backgroundColor: "#e5e7eb",
+    backgroundColor: "#f5f7fb",
     overflow: "hidden",
   },
 
@@ -320,84 +288,48 @@ const styles = StyleSheet.create({
   },
 
   pickupPin: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "#ffffff",
-    borderWidth: 4,
-    borderColor: "#111827",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  pickupDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#111827",
-  },
-
-  dropoffPin: {
-    width: 34,
-    height: 34,
-    borderRadius: 6,
-    backgroundColor: "#111827",
-    borderWidth: 4,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#16a34a",
+    borderWidth: 3,
     borderColor: "#ffffff",
     alignItems: "center",
     justifyContent: "center",
   },
 
-  dropoffDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#ffffff",
+  dropPin: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#0f67ff",
+    borderWidth: 3,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
   },
 
   carOuter: {
-    alignItems: "center",
-  },
-
-  vehicleMarker: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: "#ffffff",
     alignItems: "center",
     justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "#d1d5db",
-    shadowColor: "#000",
-    shadowOpacity: 0.18,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 4,
   },
 
-  vehicleMarkerActive: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    borderColor: "#111827",
+  carOuterActive: {
+    backgroundColor: "rgba(15,103,255,0.22)",
+  },
+
+  carInner: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#0f67ff",
     borderWidth: 2,
-  },
-
-  vehicleMarkerIcon: {
-    fontSize: 18,
-  },
-
-  etaPill: {
-    marginTop: 2,
-    backgroundColor: "#111827",
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-
-  etaText: {
-    color: "#ffffff",
-    fontSize: 9,
-    fontWeight: "900",
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
   },
 });

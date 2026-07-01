@@ -1423,7 +1423,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
   viewerOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     justifyContent: "space-between",
     padding: 12,
     backgroundColor: "rgba(0,0,0,0.10)",

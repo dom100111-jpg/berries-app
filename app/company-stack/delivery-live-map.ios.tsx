@@ -1,3 +1,5 @@
-import DeliveryLiveMapNative from "../../src/screens/delivery/DeliveryLiveMapNative";
+import { Redirect } from "expo-router";
 
-export default DeliveryLiveMapNative;
+export default function DeliveryLiveMapRedirect() {
+  return <Redirect href="/company-stack/delivery-track" />;
+}

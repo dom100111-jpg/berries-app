@@ -1,17 +1,20 @@
 // src/BerriesNavigation/index.ts
-// iOS-safe navigation barrel file
+// Clean Berries navigation barrel file.
+// Only the new Berries navigation stack is exported here.
 
 export * from "./NavigationTypes";
-export * from "./LocationEngine";
-export * from "./HeadingEngine";
-export * from "./RealTimeEngine";
-export * from "./RouteEngine";
-export * from "./NavigationEngine";
-export * from "./VoiceEngine";
-export * from "./CameraEngine";
-export * from "./DriverTrackingEngine";
-export * from "./PassengerTrackingEngine";
-export * from "./TripEngine";
-export * from "./SafetyEngine";
-export * from "./LaneGuidanceEngine";
 export * from "./BerriesNavigationEngine";
+export * from "./BerriesMotionEngine";
+export * from "./BerriesCarAnchorEngine";
+export * from "./BerriesCameraControlEngine";
+export * from "./BerriesNavigationControlsEngine";
+export * from "./BerriesInstructionEngine";
+export * from "./BerriesSignEngine";
+export * from "./BerriesRouteRenderer";
+export * from "./BerriesETAEngine";
+export * from "./BerriesSpatialIndexEngine";
+export * from "./RouteEngine";
+
+export * from "./BerriesMapLayerManager";
+export * from "./BerriesMapPaddingProvider";
+export * from "./BerriesCameraDirector";export * from "./BerriesLiveNavigationSession";

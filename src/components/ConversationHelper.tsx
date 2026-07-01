@@ -11,11 +11,17 @@ import {
   View,
 } from "react-native";
 import * as ImagePicker from "expo-image-picker";
+import { supabase } from "../lib/supabase";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
-import { Audio } from "expo-av";
-import { supabase } from "../lib/supabase";
 import * as Crypto from "expo-crypto";
+import {
+  AudioModule,
+  RecordingPresets,
+  createAudioPlayer,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from "expo-audio";
 
 const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL!;
 const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!;
@@ -92,11 +98,13 @@ type ConversationHelperProps = {
   translatedPlaceholder?: string;
   onSendOriginal?: (text: string) => void | Promise<void>;
   onSendTranslation?: (text: string) => void | Promise<void>;
+  onPressAudio?: () => void | Promise<void>;
   onPickMedia?: (media: PickedMedia) => void | Promise<void>;
   onPressEmoji?: () => void;
   disabled?: boolean;
   initialTargetLang?: string;
   showTopControls?: boolean;
+  onTargetLangChange?: (code: string) => void;
 };
 
 function safeOptionalString(value: string | null | undefined) {
@@ -305,18 +313,24 @@ export default function ConversationHelper({
   onOriginalChange,
   translatedValue,
   onTranslatedChange,
-  originalPlaceholder = "Original text...",
-  translatedPlaceholder = "T-text...",
+  originalPlaceholder,
+  translatedPlaceholder,
   onSendOriginal,
   onSendTranslation,
+  onPressAudio,
   onPickMedia,
   onPressEmoji,
-  disabled = false,
+  disabled,
   initialTargetLang = "en",
   showTopControls = true,
+  onTargetLangChange,
 }: ConversationHelperProps) {
   const [translatorOn, setTranslatorOn] = useState(true);
   const [targetLang, setTargetLang] = useState(initialTargetLang);
+
+  useEffect(() => {
+    onTargetLangChange?.(initialTargetLang);
+  }, []);
 
   const [internalTranslatedValue, setInternalTranslatedValue] = useState("");
   const [translating, setTranslating] = useState(false);
@@ -326,12 +340,18 @@ export default function ConversationHelper({
   const [langSearch, setLangSearch] = useState("");
   const [customLangCode, setCustomLangCode] = useState("");
 
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
-  const [recordingMs, setRecordingMs] = useState(0);
-  const [sendingAudio, setSendingAudio] = useState(false);
+const [recordingMs, setRecordingMs] = useState(0);
+const [localRecordingActive, setLocalRecordingActive] = useState(false);
+const [sendingAudio, setSendingAudio] = useState(false);
+const [pendingAudioUri, setPendingAudioUri] = useState("");
+const [pendingAudioMs, setPendingAudioMs] = useState(0);
+const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
+
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
   const translateDebounce = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordingTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const previewPlayerRef = useRef<any>(null);
 
   const translatedText =
     translatedValue !== undefined ? translatedValue : internalTranslatedValue;
@@ -438,6 +458,10 @@ export default function ConversationHelper({
   useEffect(() => {
     return () => {
       if (recordingTimer.current) clearInterval(recordingTimer.current);
+      try {
+        previewPlayerRef.current?.pause?.();
+        previewPlayerRef.current?.release?.();
+      } catch {}
     };
   }, []);
 
@@ -446,6 +470,7 @@ export default function ConversationHelper({
     if (!safeCode) return;
 
     setTargetLang(safeCode);
+    onTargetLangChange?.(safeCode);
     setShowLangModal(false);
     setLangSearch("");
     setCustomLangCode("");
@@ -662,123 +687,128 @@ export default function ConversationHelper({
       Alert.alert("Picker failed", error?.message || "Could not pick document.");
     }
   };
-    const startRecording = async () => {
-    try {
-      if (disabled || sendingAudio) return;
 
-      const permission = await Audio.requestPermissionsAsync();
+const deletePendingAudio = async () => {
+  try {
+    previewPlayerRef.current?.pause?.();
+    previewPlayerRef.current?.release?.();
+  } catch {}
 
-      if (!permission.granted) {
-        Alert.alert("Permission needed", "Please allow microphone access.");
-        return;
-      }
+  previewPlayerRef.current = null;
+  setAudioPreviewPlaying(false);
+  setPendingAudioUri("");
+  setPendingAudioMs(0);
+};
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        staysActiveInBackground: false,
-        shouldDuckAndroid: true,
-      });
+const playPendingAudio = async () => {
+  try {
+    if (!pendingAudioUri) return;
 
-      const nextRecording = new Audio.Recording();
-
-      await nextRecording.prepareToRecordAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-
-      await nextRecording.startAsync();
-
-      setRecording(nextRecording);
-      setRecordingMs(0);
-
-      if (recordingTimer.current) clearInterval(recordingTimer.current);
-
-      recordingTimer.current = setInterval(() => {
-        setRecordingMs((prev) => prev + 1000);
-      }, 1000);
-    } catch (error: any) {
-      setRecording(null);
-      setRecordingMs(0);
-      Alert.alert("Recording failed", error?.message || "Could not start recording.");
+    if (!previewPlayerRef.current) {
+      previewPlayerRef.current = createAudioPlayer({ uri: pendingAudioUri } as any);
     }
-  };
 
-  const stopRecordingAndSend = async () => {
-    try {
-      if (!recording) return;
-
-      setSendingAudio(true);
-
-      if (recordingTimer.current) {
-        clearInterval(recordingTimer.current);
-        recordingTimer.current = null;
-      }
-
-      await recording.stopAndUnloadAsync();
-
-      const uri = recording.getURI();
-
-      setRecording(null);
-
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      });
-
-      if (!uri) {
-        Alert.alert("Audio failed", "Could not save this recording.");
-        return;
-      }
-
-      const readableUri = await ensureReadableLocalUri(uri);
-
-      await emitPickedMedia({
-        kind: "audio",
-        uri: readableUri,
-        name: `voice-note-${Date.now()}.m4a`,
-        mimeType: "audio/m4a",
-      });
-
-      setRecordingMs(0);
-    } catch (error: any) {
-      Alert.alert("Audio failed", error?.message || "Could not send voice note.");
-    } finally {
-      setSendingAudio(false);
+    if (audioPreviewPlaying) {
+      previewPlayerRef.current?.pause?.();
+      setAudioPreviewPlaying(false);
+    } else {
+      previewPlayerRef.current?.seekTo?.(0);
+      previewPlayerRef.current?.play?.();
+      setAudioPreviewPlaying(true);
     }
-  };
+  } catch (error: any) {
+    Alert.alert("Audio", error?.message || "Could not play voice note.");
+  }
+};
 
-  const cancelRecording = async () => {
-    try {
-      if (recordingTimer.current) {
-        clearInterval(recordingTimer.current);
-        recordingTimer.current = null;
-      }
+const sendPendingAudio = async () => {
+  try {
+    if (!pendingAudioUri || disabled || sendingAudio) return;
 
-      if (recording) {
-        await recording.stopAndUnloadAsync();
-      }
+    setSendingAudio(true);
 
-      setRecording(null);
-      setRecordingMs(0);
+    await emitPickedMedia({
+      kind: "audio",
+      uri: pendingAudioUri,
+      name: `voice-note-${Date.now()}.m4a`,
+      mimeType: "audio/m4a",
+    });
 
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        playsInSilentModeIOS: true,
-      });
-    } catch {
-      setRecording(null);
-      setRecordingMs(0);
-    }
-  };
+    await deletePendingAudio();
+  } catch (error: any) {
+    Alert.alert("Audio", error?.message || "Could not send voice note.");
+  } finally {
+    setSendingAudio(false);
+  }
+};
 
-  const handlePressAudio = async () => {
-    if (recording) {
-      await stopRecordingAndSend();
+const handlePressAudio = async () => {
+  try {
+    if (disabled || sendingAudio) return;
+
+    if (pendingAudioUri) {
+      await playPendingAudio();
       return;
     }
 
-    await startRecording();
-  };
+    if (!localRecordingActive) {
+      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert("Permission needed", "Please allow microphone access first.");
+        return;
+      }
+
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+
+      setRecordingMs(0);
+      setPendingAudioMs(0);
+      setLocalRecordingActive(true);
+
+      if (recordingTimer.current) clearInterval(recordingTimer.current);
+      recordingTimer.current = setInterval(() => {
+        setRecordingMs((prev) => prev + 1000);
+      }, 1000);
+
+      await Promise.resolve(onPressAudio?.());
+      return;
+    }
+
+    setSendingAudio(true);
+
+    if (recordingTimer.current) {
+      clearInterval(recordingTimer.current);
+      recordingTimer.current = null;
+    }
+
+    await audioRecorder.stop();
+    const uri = audioRecorder.uri || "";
+
+    if (!uri) {
+      setLocalRecordingActive(false);
+      return;
+    }
+
+    setPendingAudioUri(uri);
+    setPendingAudioMs(recordingMs);
+    setLocalRecordingActive(false);
+
+    await setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
+    });
+  } catch (error: any) {
+    Alert.alert("Audio", error?.message || "Could not record voice note.");
+    setLocalRecordingActive(false);
+  } finally {
+    setSendingAudio(false);
+  }
+};
     return (
     <View style={styles.wrapper}>
       <Modal
@@ -883,7 +913,7 @@ export default function ConversationHelper({
         </Pressable>
       </Modal>
 
-      {recording ? (
+      {localRecordingActive ? (
         <View style={styles.recordingBanner}>
           <View style={styles.recordingDot} />
 
@@ -896,12 +926,26 @@ export default function ConversationHelper({
 
           <RecordingWave />
 
-          <Pressable
-            onPress={cancelRecording}
-            style={styles.cancelRecordingButton}
-            hitSlop={8}
-          >
-            <Text style={styles.cancelRecordingText}>Cancel</Text>
+        </View>
+      ) : null}
+
+      {pendingAudioUri ? (
+        <View style={styles.audioPreviewBanner}>
+          <Pressable style={styles.audioPreviewPlay} onPress={playPendingAudio}>
+            <Text style={styles.audioPreviewPlayText}>{audioPreviewPlaying ? "Pause" : "Play"}</Text>
+          </Pressable>
+
+          <View style={{ flex: 1 }}>
+            <Text style={styles.audioPreviewTitle}>Voice note ready</Text>
+            <Text style={styles.audioPreviewTime}>{formatRecordingTime(pendingAudioMs)}</Text>
+          </View>
+
+          <Pressable style={styles.audioPreviewDelete} onPress={deletePendingAudio}>
+            <Text style={styles.audioPreviewDeleteText}>Delete</Text>
+          </Pressable>
+
+          <Pressable style={styles.audioPreviewSend} onPress={sendPendingAudio}>
+            <Text style={styles.audioPreviewSendText}>Send</Text>
           </Pressable>
         </View>
       ) : null}
@@ -934,25 +978,14 @@ export default function ConversationHelper({
             disabled={disabled || sendingAudio}
             style={[
               styles.audioTopButton,
-              recording && styles.audioTopButtonActive,
+              localRecordingActive && styles.audioTopButtonActive,
               sendingAudio && styles.audioTopButtonDisabled,
             ]}
             hitSlop={8}
           >
-            <MicOutline active={!!recording} />
+            <MicOutline active={localRecordingActive} />
           </Pressable>
 
-          {recording ? (
-            <Pressable
-              onPress={stopRecordingAndSend}
-              disabled={sendingAudio}
-              style={styles.stopRecordingButton}
-            >
-              <Text style={styles.stopRecordingText}>
-                {sendingAudio ? "Sending..." : "Send voice"}
-              </Text>
-            </Pressable>
-          ) : null}
 
           {translating ? (
             <View style={styles.loadingWrap}>
@@ -979,7 +1012,7 @@ export default function ConversationHelper({
               placeholder={originalPlaceholder}
               placeholderTextColor="#6f8376"
               multiline
-              editable={!disabled && !recording}
+              editable={!disabled && !localRecordingActive}
               style={styles.originalInput}
               textAlignVertical="center"
             />
@@ -1000,13 +1033,13 @@ export default function ConversationHelper({
           <View style={styles.rightButtons}>
             <SendButton
               onPress={handleSendOriginal}
-              disabled={disabled || !!recording || !String(originalValue || "").trim()}
+              disabled={disabled || localRecordingActive || !String(originalValue || "").trim()}
             />
 
             <SendButton
               label="T"
               onPress={handleSendTranslation}
-              disabled={disabled || !!recording || !String(translatedText || "").trim()}
+              disabled={disabled || localRecordingActive || !String(translatedText || "").trim()}
             />
           </View>
         </View>
@@ -1552,5 +1585,60 @@ const styles = StyleSheet.create({
     color: "#111827",
     fontWeight: "700",
     fontSize: 14,
+  },
+
+  audioPreviewBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    borderRadius: 18,
+    backgroundColor: "#eef7f1",
+    borderWidth: 1,
+    borderColor: "#cfe7d8",
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    marginBottom: 6,
+  },
+  audioPreviewPlay: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#dceee5",
+  },
+  audioPreviewPlayText: {
+    color: "#315f49",
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  audioPreviewTitle: {
+    color: "#1f3f32",
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  audioPreviewTime: {
+    color: "#64748b",
+    fontSize: 10,
+    fontWeight: "700",
+    marginTop: 1,
+  },
+  audioPreviewDelete: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  audioPreviewDeleteText: {
+    color: "#64748b",
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  audioPreviewSend: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#315f49",
+  },
+  audioPreviewSendText: {
+    color: "#ffffff",
+    fontSize: 10,
+    fontWeight: "900",
   },
 });

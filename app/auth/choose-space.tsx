@@ -1,9 +1,11 @@
-import { supabase } from "../../src/lib/supabase";
+import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,9 +14,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { supabase } from "../../src/lib/supabase";
+
+const Icon = MaterialCommunityIcons as any;
+
 type SpaceKey =
   | "chat"
-  | "transport"
+  | "berries_services"
+  | "berries_admin"
   | "company"
   | "buyer"
   | "seller"
@@ -25,30 +32,36 @@ type SpaceOption = {
   key: SpaceKey;
   label: string;
   icon: string;
+  ownerOnly?: boolean;
 };
 
-const SPACE_OPTIONS: SpaceOption[] = [
-  { key: "chat", label: "Chat", icon: "💬" },
-  { key: "transport", label: "Transport", icon: "🚗" },
-  { key: "company", label: "Enter Company", icon: "🏢" },
-  { key: "buyer", label: "Buyer", icon: "🛍️" },
-  { key: "seller", label: "Seller", icon: "🏪" },
-  { key: "deliverer", label: "Deliverer", icon: "🚚" },
-  { key: "job_seeker", label: "Job Seeker", icon: "💼" },
+const BASE_SPACE_OPTIONS: SpaceOption[] = [
+  { key: "chat", label: "Chat", icon: "chat-processing-outline" },
+  { key: "berries_services", label: "Berries Services", icon: "apps" },
+  { key: "company", label: "Company", icon: "office-building-outline" },
+  { key: "buyer", label: "Buyer", icon: "cart-outline" },
+  { key: "seller", label: "Seller", icon: "storefront-outline" },
+  { key: "deliverer", label: "Deliverer", icon: "truck-delivery-outline" },
+  { key: "job_seeker", label: "Job Seeker", icon: "briefcase-search-outline" },
 ];
+
+const OWNER_SPACE_OPTION: SpaceOption = {
+  key: "berries_admin",
+  label: "Berries Owner",
+  icon: "shield-crown",
+  ownerOnly: true,
+};
 
 function SpaceRow({
   icon,
   label,
   onPress,
   loading = false,
-  danger = false,
 }: {
   icon: string;
   label: string;
   onPress: () => void;
   loading?: boolean;
-  danger?: boolean;
 }) {
   return (
     <Pressable
@@ -58,18 +71,19 @@ function SpaceRow({
         styles.spaceRow,
         pressed && { opacity: 0.88 },
         loading && { opacity: 0.72 },
-        danger && { borderColor: "#fecaca" },
       ]}
     >
       <View style={styles.spaceRowLeft}>
-        <Text style={styles.spaceRowIcon}>{icon}</Text>
+        <View style={styles.rowIconCircle}>
+          <Icon name={icon} size={17} color="#111827" />
+        </View>
         <Text style={styles.spaceRowLabel}>{label}</Text>
       </View>
 
       {loading ? (
         <ActivityIndicator size="small" color="#081534" />
       ) : (
-        <Text style={styles.spaceRowArrow}>›</Text>
+        <Icon name="chevron-right" size={22} color="#64748b" />
       )}
     </Pressable>
   );
@@ -78,11 +92,31 @@ function SpaceRow({
 export default function ChooseSpaceScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loadingKey, setLoadingKey] = useState<SpaceKey | null>(null);
+  const [checkingOwner, setCheckingOwner] = useState(true);
+  const [isOwner, setIsOwner] = useState(false);
 
-  const activeLabel = useMemo(() => {
-    if (!loadingKey) return "Open a space";
-    return SPACE_OPTIONS.find((item) => item.key === loadingKey)?.label || "Opening...";
-  }, [loadingKey]);
+  const rotateAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.loop(
+      Animated.timing(rotateAnim, {
+        toValue: 1,
+        duration: 16000,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      })
+    ).start();
+  }, [rotateAnim]);
+
+  const rotate = rotateAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "360deg"],
+  });
+
+  const counterRotate = rotateAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "-360deg"],
+  });
 
   const getCurrentUser = async () => {
     const { data: authData, error: authError } = await supabase.auth.getUser();
@@ -102,16 +136,96 @@ export default function ChooseSpaceScreen() {
     return user;
   };
 
+  const checkOwnerAccess = useCallback(async () => {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const user = authData.user;
+
+      if (!user) {
+        setIsOwner(false);
+        return;
+      }
+
+      const email = String(user.email || "").toLowerCase();
+
+      const { data, error } = await supabase
+        .from("berries_owner_users")
+        .select("id,role,active,user_id,email")
+        .or(`user_id.eq.${user.id},email.eq.${email}`)
+        .eq("role", "owner")
+        .neq("active", false)
+        .limit(1);
+
+      if (error) {
+        setIsOwner(false);
+        return;
+      }
+
+      setIsOwner(Boolean(data?.length));
+    } catch {
+      setIsOwner(false);
+    } finally {
+      setCheckingOwner(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkOwnerAccess();
+  }, [checkOwnerAccess]);
+
+  const spaceOptions = useMemo(() => {
+    return isOwner ? [OWNER_SPACE_OPTION, ...BASE_SPACE_OPTIONS] : BASE_SPACE_OPTIONS;
+  }, [isOwner]);
+
+  const activeLabel = useMemo(() => {
+    if (!loadingKey) return "Open a space";
+    return spaceOptions.find((item) => item.key === loadingKey)?.label || "Opening...";
+  }, [loadingKey, spaceOptions]);
+
   const openChat = async () => {
     setMenuOpen(false);
     router.push("/company-stack/chat");
   };
 
-  const openTransport = async () => {
+  const openBerriesServices = async () => {
     setMenuOpen(false);
-    router.push("/company-stack/transport");
+    router.push("/company-stack/berries-services");
   };
-    const openCompany = async () => {
+
+  const openBerriesAdmin = async () => {
+    try {
+      setLoadingKey("berries_admin");
+
+      const user = await getCurrentUser();
+      if (!user) return;
+
+      const email = String(user.email || "").toLowerCase();
+
+      const { data, error } = await supabase
+        .from("berries_owner_users")
+        .select("id,role,active")
+        .or(`user_id.eq.${user.id},email.eq.${email}`)
+        .eq("role", "owner")
+        .neq("active", false)
+        .limit(1);
+
+      if (error || !data?.length) {
+        Alert.alert("Owner access only", "This area is only visible and accessible to the Berries owner.");
+        return;
+      }
+
+      setMenuOpen(false);
+      router.push("/company-stack/berries-admin");
+    } catch (err: any) {
+      Alert.alert("Berries Administration", err?.message || "Could not open Berries Administration.");
+    } finally {
+      setLoadingKey(null);
+      setMenuOpen(false);
+    }
+  };
+
+  const openCompany = async () => {
+    setMenuOpen(false);
     router.push("/auth/company-entry");
   };
 
@@ -133,11 +247,7 @@ export default function ChooseSpaceScreen() {
         return;
       }
 
-      if (data) {
-        router.push("/marketplace");
-      } else {
-        router.push("/auth/buyer-profile");
-      }
+      router.push(data ? "/marketplace" : "/auth/buyer-profile");
     } catch (err: any) {
       Alert.alert("Error", err?.message || "Could not open buyer space.");
     } finally {
@@ -164,11 +274,7 @@ export default function ChooseSpaceScreen() {
         return;
       }
 
-      if (data) {
-        router.push("/marketplace/individual-seller");
-      } else {
-        router.push("/auth/seller-profile");
-      }
+      router.push(data ? "/marketplace/individual-seller" : "/auth/seller-profile");
     } catch (err: any) {
       Alert.alert("Error", err?.message || "Could not open seller space.");
     } finally {
@@ -195,11 +301,7 @@ export default function ChooseSpaceScreen() {
         return;
       }
 
-      if (data) {
-        router.push("/company-stack/delivery-driver");
-      } else {
-        router.push("/company-stack/delivery-profile");
-      }
+      router.push(data ? "/company-stack/delivery-driver" : "/company-stack/delivery-profile");
     } catch (err: any) {
       Alert.alert("Error", err?.message || "Could not open deliverer space.");
     } finally {
@@ -207,7 +309,8 @@ export default function ChooseSpaceScreen() {
       setMenuOpen(false);
     }
   };
-    const openJobSeeker = async () => {
+
+  const openJobSeeker = async () => {
     try {
       setLoadingKey("job_seeker");
 
@@ -235,38 +338,14 @@ export default function ChooseSpaceScreen() {
   };
 
   const handleOpen = async (key: SpaceKey) => {
-    if (key === "chat") {
-      await openChat();
-      return;
-    }
-
-    if (key === "transport") {
-      await openTransport();
-      return;
-    }
-
-    if (key === "company") {
-      setMenuOpen(false);
-      await openCompany();
-      return;
-    }
-
-    if (key === "buyer") {
-      await openBuyer();
-      return;
-    }
-
-    if (key === "seller") {
-      await openSeller();
-      return;
-    }
-
-    if (key === "deliverer") {
-      await openDeliverer();
-      return;
-    }
-
-    await openJobSeeker();
+    if (key === "chat") return openChat();
+    if (key === "berries_services") return openBerriesServices();
+    if (key === "berries_admin") return openBerriesAdmin();
+    if (key === "company") return openCompany();
+    if (key === "buyer") return openBuyer();
+    if (key === "seller") return openSeller();
+    if (key === "deliverer") return openDeliverer();
+    return openJobSeeker();
   };
 
   return (
@@ -276,55 +355,77 @@ export default function ChooseSpaceScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.heroWrap}>
-          <Text style={styles.heroBerry}>🍓</Text>
-          <Text style={styles.heroTitle}>Welcome to Berries</Text>
-          <Text style={styles.heroBerry}>🍓</Text>
-        </View>
+        <Text style={styles.topBrand}>Berries</Text>
 
-        <View style={styles.quickIconsRow}>
-          {SPACE_OPTIONS.map((item) => {
-            const active = loadingKey === item.key;
+        <View style={styles.circleStage}>
+          <View style={styles.centerCircle}>
+            <Text style={styles.centerTitle}>Welcome</Text>
+            <Text style={styles.centerSub}>Berries</Text>
+          </View>
 
-            return (
-              <Pressable
-                key={item.key}
-                onPress={() => handleOpen(item.key)}
-                disabled={!!loadingKey}
-                style={({ pressed }) => [
-                  styles.quickIconButton,
-                  pressed && { opacity: 0.88 },
-                  active && styles.quickIconButtonActive,
-                ]}
-              >
-                <Text style={styles.quickIconEmoji}>{item.icon}</Text>
-              </Pressable>
-            );
-          })}
+          <Animated.View style={[styles.orbitRing, { transform: [{ rotate }] }]}>
+            {spaceOptions.map((item, index) => {
+              const angle = (index / spaceOptions.length) * Math.PI * 2;
+              const radius = 112;
+              const x = Math.cos(angle) * radius;
+              const y = Math.sin(angle) * radius;
+
+              return (
+                <Pressable
+                  key={item.key}
+                  onPress={() => handleOpen(item.key)}
+                  disabled={!!loadingKey || checkingOwner}
+                  style={[
+                    styles.orbitIcon,
+                    item.ownerOnly && styles.ownerOrbitIcon,
+                    {
+                      transform: [
+                        { translateX: x },
+                        { translateY: y },
+                      ],
+                    },
+                  ]}
+                >
+                  <Animated.View style={{ transform: [{ rotate: counterRotate }] }}>
+                    <Icon
+                      name={item.icon}
+                      size={22}
+                      color={item.ownerOnly ? "#ffffff" : "#111827"}
+                    />
+                  </Animated.View>
+                </Pressable>
+              );
+            })}
+          </Animated.View>
         </View>
 
         <View style={styles.dropdownBlock}>
           <Pressable
             onPress={() => setMenuOpen((prev) => !prev)}
-            disabled={!!loadingKey}
+            disabled={!!loadingKey || checkingOwner}
             style={({ pressed }) => [
               styles.dropdownButton,
               pressed && { opacity: 0.92 },
             ]}
           >
             <Text style={styles.dropdownButtonText}>
-              {loadingKey ? activeLabel : "Choose a space"}
+              {checkingOwner ? "Checking spaces..." : loadingKey ? activeLabel : "Choose a space"}
             </Text>
 
-            {loadingKey ? (
+            {loadingKey || checkingOwner ? (
               <ActivityIndicator size="small" color="#081534" />
             ) : (
-              <Text style={styles.dropdownArrow}>{menuOpen ? "▲" : "▼"}</Text>
+              <Icon
+                name={menuOpen ? "chevron-up" : "chevron-down"}
+                size={23}
+                color="#64748b"
+              />
             )}
           </Pressable>
-                    {menuOpen ? (
+
+          {menuOpen ? (
             <View style={styles.dropdownMenu}>
-              {SPACE_OPTIONS.map((item) => (
+              {spaceOptions.map((item) => (
                 <SpaceRow
                   key={item.key}
                   icon={item.icon}
@@ -348,56 +449,81 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 18,
+    paddingTop: 10,
     paddingBottom: 30,
-  },
-  heroWrap: {
-    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    marginBottom: 22,
   },
-  heroBerry: {
-    fontSize: 26,
-  },
-  heroTitle: {
-    fontSize: 34,
+  topBrand: {
+    fontSize: 15,
     fontWeight: "900",
-    color: "#0f172a",
-    textAlign: "center",
+    color: "#111827",
+    marginTop: 4,
+    marginBottom: 22,
+    letterSpacing: 0.5,
   },
-  quickIconsRow: {
-    flexDirection: "row",
+  circleStage: {
+    width: 320,
+    height: 320,
+    alignItems: "center",
     justifyContent: "center",
-    gap: 12,
-    marginBottom: 18,
-    flexWrap: "wrap",
+    marginBottom: 24,
   },
-  quickIconButton: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: "rgba(255,255,255,0.78)",
+  centerCircle: {
+    width: 158,
+    height: 158,
+    borderRadius: 79,
+    backgroundColor: "#ffffff",
     borderWidth: 1,
-    borderColor: "#e5e7eb",
+    borderColor: "#d1d5db",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 3,
+  },
+  centerTitle: {
+    fontSize: 22,
+    fontWeight: "900",
+    color: "#111827",
+  },
+  centerSub: {
+    marginTop: 2,
+    fontSize: 26,
+    fontWeight: "900",
+    color: "#111827",
+  },
+  orbitRing: {
+    position: "absolute",
+    width: 1,
+    height: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  quickIconButtonActive: {
-    borderColor: "#081534",
-    backgroundColor: "rgba(219,234,254,0.8)",
+  orbitIcon: {
+    position: "absolute",
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    alignItems: "center",
+    justifyContent: "center",
   },
-  quickIconEmoji: {
-    fontSize: 26,
+  ownerOrbitIcon: {
+    backgroundColor: "#111827",
+    borderColor: "#111827",
   },
   dropdownBlock: {
-    marginTop: 6,
+    width: "100%",
+    marginTop: 4,
   },
   dropdownButton: {
-    minHeight: 62,
-    borderRadius: 22,
-    backgroundColor: "rgba(255,255,255,0.78)",
+    minHeight: 58,
+    borderRadius: 20,
+    backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#e5e7eb",
     paddingHorizontal: 18,
@@ -408,23 +534,17 @@ const styles = StyleSheet.create({
   dropdownButtonText: {
     flex: 1,
     color: "#111827",
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: "900",
-  },
-  dropdownArrow: {
-    color: "#64748b",
-    fontSize: 12,
-    fontWeight: "900",
-    marginLeft: 12,
   },
   dropdownMenu: {
     marginTop: 12,
     gap: 10,
   },
   spaceRow: {
-    minHeight: 64,
+    minHeight: 62,
     borderRadius: 20,
-    backgroundColor: "rgba(255,255,255,0.78)",
+    backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#e5e7eb",
     paddingHorizontal: 16,
@@ -438,18 +558,19 @@ const styles = StyleSheet.create({
     gap: 12,
     flex: 1,
   },
-  spaceRowIcon: {
-    fontSize: 22,
+  rowIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#f9fafb",
   },
   spaceRowLabel: {
     color: "#111827",
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: "900",
-  },
-  spaceRowArrow: {
-    color: "#64748b",
-    fontSize: 24,
-    fontWeight: "700",
-    marginLeft: 10,
   },
 });

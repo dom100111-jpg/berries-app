@@ -12,32 +12,11 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Video, ResizeMode } from "expo-av";
+import { useVideoPlayer, VideoView } from "expo-video";
+
 import { supabase } from "../../../../src/lib/supabase";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
-
-type ConversationMembershipRow = {
-  membership_id: string;
-  conversation_id: string;
-  company_id: string;
-  user_id: string;
-  can_manage?: boolean | null;
-  can_post?: boolean | null;
-  is_active?: boolean | null;
-  conversation_type:
-    | "company_announcement"
-    | "company_group"
-    | "unit_group"
-    | "team_group"
-    | "direct_message"
-    | "reporting_thread"
-    | "workflow_thread";
-  title?: string | null;
-  description?: string | null;
-  updated_at?: string | null;
-  created_at?: string | null;
-};
 
 type TVSettingsRow = {
   id: string;
@@ -70,15 +49,12 @@ type PlaylistRow = {
   play_mode_override?: "text" | "image" | "video" | null;
   tv_item_created_at?: string | null;
   tv_item_updated_at?: string | null;
-
   message_body?: string | null;
   message_kind?: string | null;
   sender_user_id?: string | null;
   message_created_at?: string | null;
-
   conversation_title?: string | null;
   conversation_description?: string | null;
-
   attachment_id?: string | null;
   attachment_kind?: string | null;
   file_name?: string | null;
@@ -86,7 +62,6 @@ type PlaylistRow = {
   storage_bucket?: string | null;
   storage_path?: string | null;
   public_url?: string | null;
-
   is_enabled?: boolean | null;
   is_paused?: boolean | null;
   loop_mode?: "loop_all" | "play_once" | null;
@@ -144,11 +119,59 @@ function stripTags(messageBody?: string | null) {
 
 function getPublicUrl(row: PlaylistRow) {
   if (row.public_url) return row.public_url;
+
   if (row.storage_bucket && row.storage_path) {
     const { data } = supabase.storage.from(row.storage_bucket).getPublicUrl(row.storage_path);
     return data?.publicUrl || "";
   }
+
   return "";
+}
+
+function TVVideoSlide({
+  url,
+  muted,
+  limitSeconds,
+  onFinished,
+}: {
+  url: string;
+  muted: boolean;
+  limitSeconds: number;
+  onFinished: () => void;
+}) {
+  const finishedRef = useRef(false);
+
+  const player = useVideoPlayer(url, (playerInstance) => {
+    playerInstance.loop = false;
+    playerInstance.muted = muted;
+    playerInstance.play();
+  });
+
+  useEffect(() => {
+    finishedRef.current = false;
+
+    const timer = setTimeout(() => {
+      if (finishedRef.current) return;
+      finishedRef.current = true;
+      onFinished();
+    }, limitSeconds * 1000);
+
+    return () => {
+      clearTimeout(timer);
+      try {
+        player.pause();
+      } catch {}
+    };
+  }, [limitSeconds, onFinished, player]);
+
+  return (
+    <VideoView
+      player={player}
+      style={StyleSheet.absoluteFill}
+      contentFit="cover"
+      nativeControls={false}
+    />
+  );
 }
 
 function AnimatedPlaylistItem({
@@ -171,18 +194,20 @@ function AnimatedPlaylistItem({
     item.conversation_title?.trim() ||
     "Company Announcement";
 
-  const bodyText =
-    item.display_body?.trim() ||
-    stripTags(item.message_body || "") ||
-    "";
+  const bodyText = item.display_body?.trim() || stripTags(item.message_body || "") || "";
 
   const durationSeconds =
     item.duration_override_seconds ||
     (mediaType === "image"
       ? tvSettings.image_duration_seconds
       : mediaType === "text"
-      ? tvSettings.text_duration_seconds
-      : null);
+        ? tvSettings.text_duration_seconds
+        : null);
+
+  const videoSeconds =
+    tvSettings.video_mode === "limit_time" && tvSettings.video_limit_seconds
+      ? tvSettings.video_limit_seconds
+      : 30;
 
   const animatedStyle = useMemo(() => {
     switch (transition) {
@@ -197,6 +222,7 @@ function AnimatedPlaylistItem({
             },
           ],
         };
+
       case "pop":
         return {
           opacity: anim,
@@ -209,6 +235,7 @@ function AnimatedPlaylistItem({
             },
           ],
         };
+
       case "spin":
         return {
           opacity: anim,
@@ -227,8 +254,10 @@ function AnimatedPlaylistItem({
             },
           ],
         };
+
       case "none":
         return {};
+
       case "fade":
       default:
         return { opacity: anim };
@@ -250,54 +279,32 @@ function AnimatedPlaylistItem({
 
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [anim, durationSeconds, mediaType, onFinished]);
 
   return (
-    <Animated.View style={[StyleSheet.absoluteFillObject, animatedStyle]}>
-      {mediaType === "video" && !!publicUrl && (
-        <Video
-          source={{ uri: publicUrl }}
-          style={StyleSheet.absoluteFillObject}
-          resizeMode={ResizeMode.COVER}
-          shouldPlay
-          isLooping={false}
-          isMuted={tvSettings.mute_videos}
-          onPlaybackStatusUpdate={(status: any) => {
-            if (!status?.isLoaded) return;
-
-            if (
-              tvSettings.video_mode === "limit_time" &&
-              tvSettings.video_limit_seconds &&
-              status.positionMillis >= tvSettings.video_limit_seconds * 1000
-            ) {
-              onFinished();
-              return;
-            }
-
-            if (status.didJustFinish) {
-              onFinished();
-            }
-          }}
+    <Animated.View style={[StyleSheet.absoluteFill, animatedStyle]}>
+      {mediaType === "video" && !!publicUrl ? (
+        <TVVideoSlide
+          url={publicUrl}
+          muted={tvSettings.mute_videos}
+          limitSeconds={videoSeconds}
+          onFinished={onFinished}
         />
-      )}
+      ) : null}
 
-      {mediaType === "image" && !!publicUrl && (
-        <Image
-          source={{ uri: publicUrl }}
-          style={StyleSheet.absoluteFillObject}
-          resizeMode="cover"
-        />
-      )}
+      {mediaType === "image" && !!publicUrl ? (
+        <Image source={{ uri: publicUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+      ) : null}
 
-      {(mediaType === "text" || !publicUrl) && (
+      {(mediaType === "text" || !publicUrl) ? (
         <View style={styles.textSlide}>
           <View style={styles.textCard}>
             <Text style={styles.textTag}>ANNOUNCEMENT</Text>
             <Text style={styles.textTitle}>{title}</Text>
-            {!!bodyText && <Text style={styles.textBody}>{bodyText}</Text>}
+            {!!bodyText ? <Text style={styles.textBody}>{bodyText}</Text> : null}
           </View>
         </View>
-      )}
+      ) : null}
 
       <View style={styles.overlayBar}>
         <Text style={styles.overlayTitle} numberOfLines={1}>
@@ -326,121 +333,118 @@ export default function CompanyAnnouncementsScreen() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [playDone, setPlayDone] = useState(false);
 
- const loadData = useCallback(async () => {
-  try {
-    setLoading(true);
+  const loadData = useCallback(async () => {
+    try {
+      setLoading(true);
 
-    const { data: authData } = await supabase.auth.getUser();
-    const uid = authData.user?.id;
+      const { data: authData } = await supabase.auth.getUser();
+      const uid = authData.user?.id;
 
-    // ── Step 1: Get company_id from user profile (NOT from membership)
-    // Replace 'work_company_members' with your actual company membership table name
-    const { data: profileRow } = await supabase
-      .from("work_company_members")        // <-- your actual table
-      .select("company_id, role")
-      .eq("user_id", uid)
-      .eq("is_active", true)
-      .maybeSingle();
+      if (!uid) {
+        router.replace("/auth/login");
+        return;
+      }
 
-    if (!profileRow?.company_id) {
-      setPlaylist([]);
-      setLoading(false);
-      return;
-    }
-
-    const resolvedCompanyId = profileRow.company_id;
-
-    // ── Step 2: Determine manager status from role — NOT from membership view
-    const managerRoles = ["admin", "ceo", "director", "manager"];
-    const isManagerRole = managerRoles.includes(
-      String(profileRow.role || "").toLowerCase()
-    );
-    setCanManage(isManagerRole);
-    setMode(isManagerRole ? "manager" : "public");
-    setCompanyId(resolvedCompanyId);
-
-    // ── Step 3: Get conversation_id for the company_announcement channel
-    // (only managers need this; viewers can use company_id directly)
-    let resolvedConversationId = "";
-
-    if (isManagerRole) {
-      const { data: membershipRows } = await supabase
-        .from("work_conversation_current_memberships")
-        .select("conversation_id, company_id")
+      const { data: profileRow } = await supabase
+        .from("work_company_members")
+        .select("company_id, role")
         .eq("user_id", uid)
-        .eq("conversation_type", "company_announcement")
         .eq("is_active", true)
-        .eq("can_manage", true)
-        .limit(1)
         .maybeSingle();
 
-      resolvedConversationId = membershipRows?.conversation_id || "";
-      if (resolvedConversationId) setConversationId(resolvedConversationId);
+      if (!profileRow?.company_id) {
+        setPlaylist([]);
+        setLoading(false);
+        return;
+      }
+
+      const resolvedCompanyId = profileRow.company_id;
+      setCompanyId(resolvedCompanyId);
+
+      const managerRoles = ["admin", "ceo", "director", "manager"];
+      const isManagerRole = managerRoles.includes(String(profileRow.role || "").toLowerCase());
+
+      setCanManage(isManagerRole);
+      setMode(isManagerRole ? "manager" : "public");
+
+      let resolvedConversationId = "";
+
+      if (isManagerRole) {
+        const { data: membershipRows } = await supabase
+          .from("work_conversation_current_memberships")
+          .select("conversation_id, company_id")
+          .eq("user_id", uid)
+          .eq("conversation_type", "company_announcement")
+          .eq("is_active", true)
+          .eq("can_manage", true)
+          .limit(1)
+          .maybeSingle();
+
+        resolvedConversationId = membershipRows?.conversation_id || "";
+        setConversationId(resolvedConversationId);
+      }
+
+      let settingsQuery = supabase
+        .from("work_announcement_tv_settings")
+        .select("*")
+        .eq("company_id", resolvedCompanyId);
+
+      if (resolvedConversationId) {
+        settingsQuery = settingsQuery.eq("conversation_id", resolvedConversationId);
+      }
+
+      const { data: settingsRow } = await settingsQuery.maybeSingle();
+
+      const normalizedSettings: TVSettingsRow = settingsRow || {
+        id: "",
+        company_id: resolvedCompanyId,
+        conversation_id: resolvedConversationId,
+        is_enabled: true,
+        loop_mode: "loop_all",
+        play_order: "sequential",
+        text_duration_seconds: 6,
+        image_duration_seconds: 6,
+        video_mode: "play_full",
+        video_limit_seconds: null,
+        mute_videos: false,
+        is_paused: false,
+      };
+
+      setTvSettings(normalizedSettings);
+
+      let playlistQuery = supabase
+        .from("work_announcement_tv_playlist")
+        .select("*")
+        .eq("company_id", resolvedCompanyId)
+        .eq("is_deleted", false)
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true })
+        .order("message_created_at", { ascending: true });
+
+      if (resolvedConversationId) {
+        playlistQuery = playlistQuery.eq("conversation_id", resolvedConversationId);
+      }
+
+      const { data: playlistRows, error: playlistError } = await playlistQuery;
+      if (playlistError) throw playlistError;
+
+      const rows = (playlistRows as PlaylistRow[]) || [];
+
+      const ordered =
+        normalizedSettings.play_order === "random"
+          ? [...rows].sort(() => Math.random() - 0.5)
+          : rows;
+
+      setPlaylist(ordered);
+      setCurrentIndex(0);
+      setPlayDone(false);
+    } catch (err) {
+      console.error("TV load error:", err);
+      setPlaylist([]);
+    } finally {
+      setLoading(false);
     }
-
-    // ── Step 4: Load TV settings — by company_id alone if no conversationId
-    const settingsQuery = supabase
-      .from("work_announcement_tv_settings")
-      .select("*")
-      .eq("company_id", resolvedCompanyId);
-
-    if (resolvedConversationId) {
-      settingsQuery.eq("conversation_id", resolvedConversationId);
-    }
-
-    const { data: settingsRow } = await settingsQuery.maybeSingle();
-
-    const normalizedSettings: TVSettingsRow = settingsRow || {
-      id: "",
-      company_id: resolvedCompanyId,
-      conversation_id: resolvedConversationId,
-      is_enabled: true,
-      loop_mode: "loop_all",
-      play_order: "sequential",
-      text_duration_seconds: 6,
-      image_duration_seconds: 6,
-      video_mode: "play_full",
-      video_limit_seconds: null,
-      mute_videos: false,
-      is_paused: false,
-    };
-
-    setTvSettings(normalizedSettings);
-
-    // ── Step 5: Load playlist — by company_id alone (ALL employees can read)
-    const playlistQuery = supabase
-      .from("work_announcement_tv_playlist")
-      .select("*")
-      .eq("company_id", resolvedCompanyId)
-      .eq("is_deleted", false)
-      .eq("is_active", true)
-      .order("sort_order", { ascending: true })
-      .order("message_created_at", { ascending: true });
-
-    if (resolvedConversationId) {
-      playlistQuery.eq("conversation_id", resolvedConversationId);
-    }
-
-    const { data: playlistRows, error: playlistError } = await playlistQuery;
-    if (playlistError) throw playlistError;
-
-    const rows2 = (playlistRows as PlaylistRow[]) || [];
-    let ordered = rows2;
-    if (normalizedSettings.play_order === "random") {
-      ordered = [...rows2].sort(() => Math.random() - 0.5);
-    }
-
-    setPlaylist(ordered);
-    setCurrentIndex(0);
-    setPlayDone(false);
-  } catch (err) {
-    console.error("TV load error:", err);
-    setPlaylist([]);
-  } finally {
-    setLoading(false);
-  }
-}, []);
-
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -455,10 +459,10 @@ export default function CompanyAnnouncementsScreen() {
       if (next >= playlist.length) {
         if (tvSettings?.loop_mode === "loop_all") {
           return 0;
-        } else {
-          setPlayDone(true);
-          return prev;
         }
+
+        setPlayDone(true);
+        return prev;
       }
 
       return next;
@@ -482,7 +486,6 @@ export default function CompanyAnnouncementsScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.container}>
-        {/* TOP BAR */}
         <View style={styles.topBar}>
           <Pressable
             onPress={() => {
@@ -501,25 +504,19 @@ export default function CompanyAnnouncementsScreen() {
 
           {isManager ? (
             <Pressable
-              onPress={() =>
-                router.push("/company-stack/communication/company-announcements/tv-create")
-              }
+              onPress={() => router.push("/company-stack/communication/company-announcements/tv-create")}
               style={styles.plusBtn}
             >
               <Text style={styles.plusText}>＋</Text>
             </Pressable>
           ) : (
-            <Pressable
-              onPress={() => setMenuOpen((v) => !v)}
-              style={styles.dotsBtn}
-            >
+            <Pressable onPress={() => setMenuOpen((v) => !v)} style={styles.dotsBtn}>
               <Text style={styles.dots}>⋮</Text>
             </Pressable>
           )}
         </View>
 
-        {/* DROPDOWN MENU */}
-        {!isManager && menuOpen && (
+        {!isManager && menuOpen ? (
           <View style={styles.dropdown}>
             {[
               { label: "Company Chat", path: "/company-stack/communication/company" },
@@ -540,9 +537,8 @@ export default function CompanyAnnouncementsScreen() {
               </Pressable>
             ))}
           </View>
-        )}
+        ) : null}
 
-        {/* MAIN TV AREA */}
         <View style={styles.tvBox}>
           {disabled ? (
             <View style={styles.disabledBox}>
@@ -560,14 +556,11 @@ export default function CompanyAnnouncementsScreen() {
           ) : (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyTitle}>No announcements yet</Text>
-              <Text style={styles.emptySub}>
-                Managers can upload announcements here.
-              </Text>
+              <Text style={styles.emptySub}>Managers can upload announcements here.</Text>
             </View>
           )}
         </View>
 
-        {/* NOTICE BOARD */}
         <ScrollView style={styles.noticeBoard} contentContainerStyle={{ paddingBottom: 14 }}>
           <Text style={styles.noticeHeader}>NOTICE BOARD</Text>
 
@@ -596,7 +589,6 @@ export default function CompanyAnnouncementsScreen() {
           )}
         </ScrollView>
 
-        {/* BOTTOM BUTTONS */}
         <View style={styles.bottomRow}>
           <Pressable
             style={styles.bottomBtn}
@@ -606,10 +598,7 @@ export default function CompanyAnnouncementsScreen() {
             <Text style={styles.bottomText}>Reporting Line</Text>
           </Pressable>
 
-          <Pressable
-            style={styles.bottomBtn}
-            onPress={() => router.push("/company-stack/my-team")}
-          >
+          <Pressable style={styles.bottomBtn} onPress={() => router.push("/company-stack/my-team")}>
             <View style={styles.smallIcon} />
             <Text style={styles.bottomText}>My Team</Text>
           </Pressable>
@@ -620,14 +609,8 @@ export default function CompanyAnnouncementsScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#f6f9ff",
-  },
-  container: {
-    flex: 1,
-    padding: 14,
-  },
+  safeArea: { flex: 1, backgroundColor: "#f6f9ff" },
+  container: { flex: 1, padding: 14 },
 
   loadingBox: {
     flex: 1,
@@ -635,11 +618,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 20,
   },
-  loadingText: {
-    marginTop: 12,
-    color: "#64748b",
-    fontWeight: "700",
-  },
+  loadingText: { marginTop: 12, color: "#64748b", fontWeight: "700" },
 
   topBar: {
     flexDirection: "row",
@@ -657,22 +636,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "#fff",
   },
-  backText: {
-    fontSize: 20,
-    fontWeight: "900",
-    color: "#111827",
-  },
+  backText: { fontSize: 20, fontWeight: "900", color: "#111827" },
   topLabel: {
     fontSize: 10,
     fontWeight: "900",
     color: "#3556a8",
     letterSpacing: 1,
   },
-  title: {
-    fontWeight: "900",
-    fontSize: 17,
-    color: "#081534",
-  },
+  title: { fontWeight: "900", fontSize: 17, color: "#081534" },
   dotsBtn: {
     width: 40,
     height: 40,
@@ -683,11 +654,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#c9dcff",
   },
-  dots: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#081534",
-  },
+  dots: { fontSize: 22, fontWeight: "900", color: "#081534" },
   plusBtn: {
     width: 40,
     height: 40,
@@ -720,10 +687,7 @@ const styles = StyleSheet.create({
     borderColor: "rgba(255,255,255,0.3)",
     marginBottom: 8,
   },
-  menuText: {
-    color: "#fff",
-    fontWeight: "800",
-  },
+  menuText: { color: "#fff", fontWeight: "800" },
 
   tvBox: {
     flex: 1,
@@ -741,11 +705,7 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: "#0f172a",
   },
-  disabledTitle: {
-    color: "#fff",
-    fontSize: 22,
-    fontWeight: "900",
-  },
+  disabledTitle: { color: "#fff", fontSize: 22, fontWeight: "900" },
   disabledSub: {
     color: "#cbd5e1",
     marginTop: 8,
@@ -760,16 +720,8 @@ const styles = StyleSheet.create({
     padding: 20,
     backgroundColor: "#111827",
   },
-  emptyTitle: {
-    color: "#fff",
-    fontSize: 20,
-    fontWeight: "900",
-  },
-  emptySub: {
-    color: "#cbd5e1",
-    marginTop: 8,
-    textAlign: "center",
-  },
+  emptyTitle: { color: "#fff", fontSize: 20, fontWeight: "900" },
+  emptySub: { color: "#cbd5e1", marginTop: 8, textAlign: "center" },
 
   textSlide: {
     flex: 1,
@@ -816,11 +768,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     backgroundColor: "rgba(0,0,0,0.55)",
   },
-  overlayTitle: {
-    color: "#fff",
-    fontSize: 16,
-    fontWeight: "900",
-  },
+  overlayTitle: { color: "#fff", fontSize: 16, fontWeight: "900" },
   overlayMeta: {
     color: "#cbd5e1",
     fontSize: 11,
@@ -828,10 +776,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
 
-  noticeBoard: {
-    marginTop: 10,
-    maxHeight: 180,
-  },
+  noticeBoard: { marginTop: 10, maxHeight: 180 },
   noticeHeader: {
     fontSize: 12,
     fontWeight: "900",
@@ -858,26 +803,11 @@ const styles = StyleSheet.create({
     borderColor: "#3556a8",
     marginRight: 10,
   },
-  noticeText: {
-    fontSize: 13,
-    color: "#111827",
-    fontWeight: "700",
-  },
-  noticeSub: {
-    fontSize: 10,
-    color: "#64748b",
-    marginTop: 2,
-  },
-  noticeEmpty: {
-    color: "#64748b",
-    fontSize: 13,
-  },
+  noticeText: { fontSize: 13, color: "#111827", fontWeight: "700" },
+  noticeSub: { fontSize: 10, color: "#64748b", marginTop: 2 },
+  noticeEmpty: { color: "#64748b", fontSize: 13 },
 
-  bottomRow: {
-    flexDirection: "row",
-    marginTop: 12,
-    gap: 10,
-  },
+  bottomRow: { flexDirection: "row", marginTop: 12, gap: 10 },
   bottomBtn: {
     flex: 1,
     backgroundColor: "#081534",
@@ -887,10 +817,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "center",
   },
-  bottomText: {
-    color: "#fff",
-    fontWeight: "900",
-  },
+  bottomText: { color: "#fff", fontWeight: "900" },
   smallIcon: {
     width: 12,
     height: 12,

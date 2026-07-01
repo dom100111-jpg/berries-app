@@ -1,6 +1,6 @@
 import { decode } from "base64-arraybuffer";
 import { router, useLocalSearchParams } from "expo-router";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -16,7 +16,8 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Audio } from "expo-av";
+import { createAudioPlayer, type AudioPlayer } from "expo-audio";
+
 import { supabase } from "../../../src/lib/supabase";
 import ConversationHelper, {
   PickedMedia,
@@ -37,13 +38,6 @@ type ConversationRow = {
   title?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
-};
-
-type ConversationMemberRow = {
-  id?: string;
-  conversation_id: string;
-  user_id: string;
-  created_at?: string | null;
 };
 
 type MessageRow = {
@@ -187,6 +181,7 @@ function DateDivider({ label }: { label: string }) {
     </View>
   );
 }
+
 function AttachmentPreview({
   attachment,
   messageKind,
@@ -199,14 +194,14 @@ function AttachmentPreview({
   const uri = resolveAttachmentUrl(attachment);
   const [viewerOpen, setViewerOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
-  const soundRef = useRef<Audio.Sound | null>(null);
+  const playerRef = useRef<AudioPlayer | null>(null);
 
   useEffect(() => {
     return () => {
-      if (soundRef.current) {
-        soundRef.current.unloadAsync().catch(() => {});
-        soundRef.current = null;
-      }
+      try {
+        playerRef.current?.pause();
+        playerRef.current = null;
+      } catch {}
     };
   }, []);
 
@@ -217,43 +212,25 @@ function AttachmentPreview({
         return;
       }
 
-      if (playing && soundRef.current) {
-        await soundRef.current.pauseAsync();
+      if (playing && playerRef.current) {
+        playerRef.current.pause();
         setPlaying(false);
         return;
       }
 
-      if (!soundRef.current) {
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: false,
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          shouldDuckAndroid: true,
-          playThroughEarpieceAndroid: false,
-        });
-
-        const created = await Audio.Sound.createAsync(
-          { uri },
-          { shouldPlay: true }
-        );
-
-        soundRef.current = created.sound;
-
-        soundRef.current.setOnPlaybackStatusUpdate((status: any) => {
-          if (status?.didJustFinish) {
-            setPlaying(false);
-            soundRef.current?.setPositionAsync(0).catch(() => {});
-          }
-        });
-
+      if (!playerRef.current) {
+        const player = createAudioPlayer({ uri });
+        playerRef.current = player;
+        player.play();
         setPlaying(true);
         return;
       }
 
-      await soundRef.current.playAsync();
+      playerRef.current.play();
       setPlaying(true);
     } catch (error: any) {
       console.log("AUDIO PLAY ERROR", error);
+      setPlaying(false);
       Alert.alert("Audio failed", error?.message || "Could not play audio.");
     }
   };
@@ -391,16 +368,14 @@ function MessageBubble({
     </View>
   );
 }
+
 export default function ChatScreen() {
-  const { conversationId } = useLocalSearchParams<{
-    conversationId: string;
-  }>();
+  const { conversationId } = useLocalSearchParams<{ conversationId: string }>();
 
   const [loading, setLoading] = useState(true);
   const [messages, setMessages] = useState<MessageWithAttachment[]>([]);
   const [profiles, setProfiles] = useState<Record<string, ProfileRow>>({});
   const [conversation, setConversation] = useState<ConversationRow | null>(null);
-
   const [originalText, setOriginalText] = useState("");
   const [translatedText, setTranslatedText] = useState("");
 
@@ -425,7 +400,7 @@ export default function ChatScreen() {
 
       await loadConversation();
       await loadMessages();
-      subscribeRealtime(user.id);
+      subscribeRealtime();
     } catch (err) {
       console.log("CHAT INIT ERROR", err);
     } finally {
@@ -459,7 +434,6 @@ export default function ChatScreen() {
       if (error) throw error;
 
       const msgs: MessageRow[] = data || [];
-
       const messageIds = msgs.map((m) => m.id);
 
       let attachments: AttachmentRow[] = [];
@@ -490,7 +464,6 @@ export default function ChatScreen() {
       );
 
       await loadProfiles(senderIds);
-
       scrollToBottom();
     } catch (err) {
       console.log("LOAD MESSAGES ERROR", err);
@@ -501,10 +474,7 @@ export default function ChatScreen() {
     try {
       if (!ids.length) return;
 
-      const { data } = await supabase
-        .from("profiles")
-        .select("*")
-        .in("id", ids);
+      const { data } = await supabase.from("profiles").select("*").in("id", ids);
 
       const map: Record<string, ProfileRow> = {};
       (data || []).forEach((p) => {
@@ -516,13 +486,14 @@ export default function ChatScreen() {
       console.log("LOAD PROFILES ERROR", err);
     }
   }
-    function scrollToBottom() {
+
+  function scrollToBottom() {
     setTimeout(() => {
       listRef.current?.scrollToEnd({ animated: true });
     }, 120);
   }
 
-  function subscribeRealtime(userId: string) {
+  function subscribeRealtime() {
     const channel = supabase
       .channel(`social-chat-${conversationId}`)
       .on(
@@ -558,13 +529,11 @@ export default function ChatScreen() {
         body: cleanText,
         text: cleanText,
         message_kind: "text",
+        sender_id: userId,
+        sender_user_id: userId,
       };
 
-      payload.sender_id = userId;
-      payload.sender_user_id = userId;
-
       const { error } = await supabase.from("messages").insert(payload);
-
       if (error) throw error;
 
       await supabase
@@ -634,10 +603,9 @@ export default function ChatScreen() {
         body: media.kind === "document" || media.kind === "audio" ? safeName : null,
         text: media.kind === "document" || media.kind === "audio" ? safeName : null,
         message_kind: messageKind,
+        sender_id: userId,
+        sender_user_id: userId,
       };
-
-      messagePayload.sender_id = userId;
-      messagePayload.sender_user_id = userId;
 
       const { data: insertedMessage, error: messageError } = await supabase
         .from("messages")
@@ -678,13 +646,7 @@ export default function ChatScreen() {
     }
   }
 
-  function handleAudioPress() {
-    Alert.alert(
-      "Voice notes",
-      "The audio button is ready. Recording can be added next using expo-av safely."
-    );
-  }
-    const dataWithDividers = useMemo(() => {
+  const dataWithDividers = useMemo(() => {
     const list: Array<
       | { kind: "divider"; id: string; label: string }
       | { kind: "message"; id: string; item: MessageWithAttachment }
@@ -792,24 +754,10 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#f6f9ff",
-  },
-  container: {
-    flex: 1,
-    backgroundColor: "#f6f9ff",
-  },
-  centerBox: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  loadingText: {
-    marginTop: 10,
-    color: "#64748b",
-    fontWeight: "700",
-  },
+  safeArea: { flex: 1, backgroundColor: "#f6f9ff" },
+  container: { flex: 1, backgroundColor: "#f6f9ff" },
+  centerBox: { flex: 1, alignItems: "center", justifyContent: "center" },
+  loadingText: { marginTop: 10, color: "#64748b", fontWeight: "700" },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -837,14 +785,8 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     marginTop: -3,
   },
-  headerTextWrap: {
-    flex: 1,
-  },
-  title: {
-    color: "#111827",
-    fontSize: 19,
-    fontWeight: "900",
-  },
+  headerTextWrap: { flex: 1 },
+  title: { color: "#111827", fontSize: 19, fontWeight: "900" },
   subtitle: {
     color: "#64748b",
     fontSize: 12,
@@ -861,36 +803,19 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginVertical: 12,
   },
-  dateDividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: "#d7e6fd",
-  },
+  dateDividerLine: { flex: 1, height: 1, backgroundColor: "#d7e6fd" },
   dateDividerText: {
     marginHorizontal: 10,
     color: "#64748b",
     fontSize: 11,
     fontWeight: "800",
   },
-  messageRow: {
-    flexDirection: "row",
-    marginBottom: 12,
-  },
-  messageRowMine: {
-    justifyContent: "flex-end",
-  },
-  messageRowOther: {
-    justifyContent: "flex-start",
-  },
-  messageWrap: {
-    maxWidth: "82%",
-  },
-  messageWrapMine: {
-    alignItems: "flex-end",
-  },
-  messageWrapOther: {
-    alignItems: "flex-start",
-  },
+  messageRow: { flexDirection: "row", marginBottom: 12 },
+  messageRowMine: { justifyContent: "flex-end" },
+  messageRowOther: { justifyContent: "flex-start" },
+  messageWrap: { maxWidth: "82%" },
+  messageWrapMine: { alignItems: "flex-end" },
+  messageWrapOther: { alignItems: "flex-start" },
   avatarMini: {
     width: 30,
     height: 30,
@@ -945,18 +870,14 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     lineHeight: 21,
   },
-  bodyTextMine: {
-    color: "#16345f",
-  },
+  bodyTextMine: { color: "#16345f" },
   timeText: {
     color: "#7c8ead",
     fontSize: 10,
     fontWeight: "800",
     marginTop: 5,
   },
-  timeTextMine: {
-    color: "#6c82a5",
-  },
+  timeTextMine: { color: "#6c82a5" },
   imageAttachment: {
     width: 220,
     height: 220,
@@ -964,9 +885,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
     backgroundColor: "#eaf2ff",
   },
-  imageAttachmentMine: {
-    alignSelf: "flex-end",
-  },
+  imageAttachmentMine: { alignSelf: "flex-end" },
   viewerOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.92)",
@@ -974,10 +893,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     padding: 12,
   },
-  viewerImage: {
-    width: "100%",
-    height: "100%",
-  },
+  viewerImage: { width: "100%", height: "100%" },
   audioChip: {
     marginTop: 8,
     minWidth: 220,
@@ -991,9 +907,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
   },
-  audioChipMine: {
-    backgroundColor: "rgba(255,255,255,0.64)",
-  },
+  audioChipMine: { backgroundColor: "rgba(255,255,255,0.64)" },
   audioCircle: {
     width: 34,
     height: 34,
@@ -1002,16 +916,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  audioCircleText: {
-    color: "#ffffff",
-    fontSize: 13,
-    fontWeight: "900",
-  },
-  audioTitle: {
-    color: "#17325d",
-    fontSize: 12,
-    fontWeight: "800",
-  },
+  audioCircleText: { color: "#ffffff", fontSize: 13, fontWeight: "900" },
+  audioTitle: { color: "#17325d", fontSize: 12, fontWeight: "800" },
   audioSub: {
     color: "#64748b",
     fontSize: 10,
@@ -1027,14 +933,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  fileChipMine: {
-    backgroundColor: "rgba(255,255,255,0.64)",
-  },
-  fileChipText: {
-    color: "#2f4d8f",
-    fontSize: 12,
-    fontWeight: "800",
-  },
+  fileChipMine: { backgroundColor: "rgba(255,255,255,0.64)" },
+  fileChipText: { color: "#2f4d8f", fontSize: 12, fontWeight: "800" },
   helperWrap: {
     borderTopWidth: 1,
     borderTopColor: "#d9e7fd",

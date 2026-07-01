@@ -22,7 +22,15 @@ import * as Clipboard from "expo-clipboard";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import * as FileSystemLegacy from "expo-file-system/legacy";
 import { decode } from "base64-arraybuffer";
-import { Audio } from "expo-av";
+import {
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+  useAudioPlayer,
+  useAudioPlayerStatus,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from "expo-audio";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { supabase } from "../../../../src/lib/supabase";
 import ConversationHelper, {
@@ -289,14 +297,13 @@ async function resolveAttachmentUrl(attachment?: AttachmentRow | null) {
   }
 }
 
+
 async function switchToPlaybackMode() {
   try {
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: false,
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
+    await setAudioModeAsync({
+      allowsRecording: false,
+      playsInSilentMode: true,
+      shouldPlayInBackground: false,
     });
   } catch (error) {
     console.log("AUDIO PLAYBACK MODE ERROR", error);
@@ -305,12 +312,10 @@ async function switchToPlaybackMode() {
 
 async function switchToRecordingMode() {
   try {
-    await Audio.setAudioModeAsync({
-      allowsRecordingIOS: true,
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
-      shouldDuckAndroid: true,
-      playThroughEarpieceAndroid: false,
+    await setAudioModeAsync({
+      allowsRecording: true,
+      playsInSilentMode: true,
+      shouldPlayInBackground: false,
     });
   } catch (error) {
     console.log("AUDIO RECORDING MODE ERROR", error);
@@ -593,62 +598,30 @@ function AudioAttachmentView({
   mine: boolean;
 }) {
   const { uri, loading } = useResolvedAttachmentUrl(attachment);
-  const [playing, setPlaying] = useState(false);
-  const soundRef = useRef<Audio.Sound | null>(null);
-  const fileName = attachment?.file_name || "Voice note";
+  const player = useAudioPlayer(uri || null);
+  const status = useAudioPlayerStatus(player);
 
   const togglePlayback = async () => {
     try {
-      if (!uri) {
-        Alert.alert("Audio unavailable", "This audio could not be opened.");
-        return;
-      }
+      if (!uri) return;
 
       await switchToPlaybackMode();
 
-      if (playing && soundRef.current) {
-        await soundRef.current.pauseAsync();
-        setPlaying(false);
+      if (status.playing) {
+        player.pause();
         return;
       }
 
-      if (!soundRef.current) {
-        const { sound } = await Audio.Sound.createAsync(
-          { uri },
-          { shouldPlay: false }
-        );
-
-        sound.setOnPlaybackStatusUpdate((status) => {
-          if (!status.isLoaded) return;
-          if (status.didJustFinish) {
-            setPlaying(false);
-            sound.setPositionAsync(0).catch(() => {});
-          }
-        });
-
-        soundRef.current = sound;
-      }
-
-      await soundRef.current.playAsync();
-      setPlaying(true);
-    } catch (error: any) {
+      player.seekTo(0);
+      player.play();
+    } catch (error) {
       console.log("AUDIO PLAY ERROR", error);
-      Alert.alert("Audio failed", error?.message || "Could not play audio.");
     }
   };
 
-  useEffect(() => {
-    return () => {
-      if (soundRef.current) {
-        soundRef.current.unloadAsync().catch(() => {});
-        soundRef.current = null;
-      }
-    };
-  }, []);
-
   if (loading) {
     return (
-      <View style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine, styles.mediaLoadingBoxSmall]}>
+      <View style={[styles.audioAttachmentWrap, styles.mediaLoadingBoxSmall]}>
         <ActivityIndicator color="#3556a8" />
       </View>
     );
@@ -656,19 +629,8 @@ function AudioAttachmentView({
 
   if (!uri) {
     return (
-      <View style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine]}>
-        <View style={styles.audioPlayCircle}>
-          <Text style={styles.audioPlayCircleText}>!</Text>
-        </View>
-
-        <View style={{ flex: 1 }}>
-          <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
-            {fileName}
-          </Text>
-          <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
-            Audio unavailable
-          </Text>
-        </View>
+      <View style={styles.audioAttachmentWrap}>
+        <Text style={styles.mediaErrorText}>Audio unavailable</Text>
       </View>
     );
   }
@@ -679,15 +641,27 @@ function AudioAttachmentView({
       style={[styles.audioAttachmentWrap, mine && styles.audioAttachmentWrapMine]}
     >
       <View style={styles.audioPlayCircle}>
-        <Text style={styles.audioPlayCircleText}>{playing ? "❚❚" : "▶"}</Text>
+        <Text style={styles.audioPlayCircleText}>
+          {status.playing ? "❚❚" : "▶"}
+        </Text>
       </View>
 
       <View style={{ flex: 1 }}>
-        <Text numberOfLines={1} style={[styles.audioAttachmentTitle, mine && styles.audioAttachmentTitleMine]}>
-          {fileName}
+        <Text
+          style={[
+            styles.audioAttachmentTitle,
+            mine && styles.audioAttachmentTitleMine,
+          ]}
+        >
+          Voice note
         </Text>
-        <Text style={[styles.audioAttachmentSubtitle, mine && styles.audioAttachmentSubtitleMine]}>
-          Tap to {playing ? "pause" : "play"}
+        <Text
+          style={[
+            styles.audioAttachmentSubtitle,
+            mine && styles.audioAttachmentSubtitleMine,
+          ]}
+        >
+          {status.playing ? "Playing..." : "Tap to play"}
         </Text>
       </View>
     </Pressable>
@@ -883,7 +857,8 @@ export default function DirectMessageConversationScreen() {
 
   const listRef = useRef<FlatList<any> | null>(null);
   const channelRef = useRef<any>(null);
-  const recordingRef = useRef<Audio.Recording | null>(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+const recorderState = useAudioRecorderState(audioRecorder);
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -1095,16 +1070,6 @@ export default function DirectMessageConversationScreen() {
     }, 120);
     return () => clearTimeout(timer);
   }, [messages]);
-
-  useEffect(() => {
-    return () => {
-      if (recordingRef.current) {
-        recordingRef.current.stopAndUnloadAsync().catch(() => {});
-        recordingRef.current = null;
-      }
-    };
-  }, []);
-
   const translateText = useCallback(async (text: string, toLang: string) => {
     const cleanText = String(text || "").trim();
     if (!cleanText) return "";
@@ -1334,84 +1299,80 @@ export default function DirectMessageConversationScreen() {
     },
     [conversationId, currentUserId, membership?.company_id, canPost, replyingTo]
   );
-    const handleAudioPress = useCallback(async () => {
-    try {
-      if (!conversationId || !currentUserId || !membership?.company_id) return;
+ const handleAudioPress = useCallback(async () => {
+  try {
+    if (!conversationId || !currentUserId || !membership?.company_id) return;
 
-      if (!canPost) {
-        Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
-        return;
-      }
+    if (!canPost) {
+      Alert.alert("Posting disabled", "You cannot send messages in this conversation.");
+      return;
+    }
 
-      if (isRecordingAudio && recordingRef.current) {
-        setUploadingMedia(true);
+    if (recorderState.isRecording || isRecordingAudio) {
+      setUploadingMedia(true);
 
-        const recording = recordingRef.current;
-        recordingRef.current = null;
-
-        await recording.stopAndUnloadAsync();
-        await switchToPlaybackMode();
-
-        const uri = recording.getURI();
-        setIsRecordingAudio(false);
-
-        if (!uri) {
-          throw new Error("Could not save the voice note.");
-        }
-
-        await handlePickMedia({
-          kind: "audio",
-          uri,
-          name: `voice-${Date.now()}.m4a`,
-          mimeType: "audio/m4a",
-        });
-
-        return;
-      }
-
-      const permission = await Audio.requestPermissionsAsync();
-
-      if (!permission.granted) {
-        Alert.alert(
-          "Microphone permission needed",
-          "Please allow microphone access to record voice notes."
-        );
-        return;
-      }
-
-      await switchToRecordingMode();
-
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-
-      recordingRef.current = recording;
-      setIsRecordingAudio(true);
-    } catch (error: any) {
-      console.log("RECORD DEBUG ERROR", error);
-
-      try {
-        if (recordingRef.current) {
-          await recordingRef.current.stopAndUnloadAsync();
-          recordingRef.current = null;
-        }
-      } catch {}
-
-      setIsRecordingAudio(false);
+      await audioRecorder.stop();
       await switchToPlaybackMode();
 
-      Alert.alert("Audio failed", error?.message || "Could not record audio.");
-    } finally {
-      setUploadingMedia(false);
+      const uri = audioRecorder.uri;
+      setIsRecordingAudio(false);
+
+      if (!uri) {
+        throw new Error("Could not save the voice note.");
+      }
+
+      await handlePickMedia({
+        kind: "audio",
+        uri,
+        name: `voice-${Date.now()}.m4a`,
+        mimeType: "audio/m4a",
+      });
+
+      return;
     }
-  }, [
-    conversationId,
-    currentUserId,
-    membership?.company_id,
-    canPost,
-    isRecordingAudio,
-    handlePickMedia,
-  ]);
+
+    const permission = await AudioModule.requestRecordingPermissionsAsync();
+
+    if (!permission.granted) {
+      Alert.alert(
+        "Microphone permission needed",
+        "Please allow microphone access to record voice notes."
+      );
+      return;
+    }
+
+    await switchToRecordingMode();
+
+    await audioRecorder.prepareToRecordAsync();
+    audioRecorder.record();
+
+    setIsRecordingAudio(true);
+  } catch (error: any) {
+    console.log("RECORD DEBUG ERROR", error);
+
+    try {
+      if (recorderState.isRecording) {
+        await audioRecorder.stop();
+      }
+    } catch {}
+
+    setIsRecordingAudio(false);
+    await switchToPlaybackMode();
+
+    Alert.alert("Audio failed", error?.message || "Could not record audio.");
+  } finally {
+    setUploadingMedia(false);
+  }
+}, [
+  conversationId,
+  currentUserId,
+  membership?.company_id,
+  canPost,
+  recorderState.isRecording,
+  isRecordingAudio,
+  audioRecorder,
+  handlePickMedia,
+]);
 
   const otherPersonId = useMemo(() => {
     const ids = [

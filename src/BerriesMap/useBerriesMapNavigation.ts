@@ -1,32 +1,40 @@
+// src/hooks/useBerriesMapNavigation.ts
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "../lib/supabase";
+
 import {
   createRouteSession,
   getActiveRouteSession,
   updateRouteSessionProgress,
   closeRouteSession,
-} from "./BerriesRouteSessions";
+} from "../BerriesMap/BerriesRouteSessions";
+
+import { BerriesLiveNavigationSession } from "../BerriesNavigation/BerriesLiveNavigationSession";
+
 import {
   upsertLivePosition,
   getDriverLivePosition,
   getCustomerLivePosition,
   subscribeToLivePositions,
-} from "./BerriesLiveTracking";
+} from "../BerriesMap/BerriesLiveTracking";
+
 import {
   createNavigationEvent,
   subscribeToNavigationEvents,
-} from "./BerriesNavigationEvents";
+} from "../BerriesMap/BerriesNavigationEvents";
+
 import {
   logVoiceInstruction,
   logVoicePlayed,
   logVoiceError,
-} from "./BerriesVoiceEvents";
+} from "../BerriesMap/BerriesVoiceEvents";
+
 import {
   logOnline,
   logOffline,
   logSlowNetwork,
   measureSupabaseLatency,
-} from "./BerriesNetworkHealth";
+} from "../BerriesMap/BerriesNetworkHealth";
 
 type Role = "customer" | "driver";
 
@@ -35,11 +43,150 @@ type Point = {
   longitude: number;
 };
 
+type LiveNavigationMode = "preview" | "to_pickup" | "to_dropoff" | "rerouting";
+
+type RouteMode = "pickup" | "dropoff" | "reroute" | "preview" | "navigation";
+
+type NavigationEventType =
+  | "route_started"
+  | "route_updated"
+  | "reroute_started"
+  | "reroute_completed"
+  | "turn_instruction"
+  | "lane_guidance"
+  | "driver_near_customer"
+  | "arrived_pickup"
+  | "trip_started"
+  | "arrived_destination"
+  | "trip_completed"
+  | "navigation_error";
+
+type NetworkStatus = "online" | "slow" | "offline" | "unknown";
+
 type UseBerriesMapNavigationParams = {
   requestId: string;
   providerId?: string | null;
   role: Role;
 };
+
+type StartRouteParams = {
+  routeMode: RouteMode;
+  origin: Point;
+  destination: Point;
+  routePolyline?: any;
+  distanceMeters?: number | null;
+  durationSeconds?: number | null;
+  trafficDelaySeconds?: number | null;
+};
+
+type UpdatePositionParams = {
+  latitude: number;
+  longitude: number;
+  heading?: number | null;
+  speed?: number | null;
+  accuracy?: number | null;
+  timestamp?: number | null;
+  source?: "gps" | "realtime" | "manual";
+};
+
+function isValidPoint(value: any): value is Point {
+  return (
+    value &&
+    typeof value.latitude === "number" &&
+    typeof value.longitude === "number" &&
+    Number.isFinite(value.latitude) &&
+    Number.isFinite(value.longitude) &&
+    Math.abs(value.latitude) <= 90 &&
+    Math.abs(value.longitude) <= 180 &&
+    !(value.latitude === 0 && value.longitude === 0)
+  );
+}
+
+function normalizePolyline(value: any): Point[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isValidPoint);
+}
+
+function buildPositionRow(params: {
+  point: Point;
+  heading: number;
+  speed?: number | null;
+  accuracy?: number | null;
+  requestId: string;
+  providerId?: string | null;
+  role: Role;
+}) {
+  return {
+    request_id: params.requestId,
+    provider_id: params.providerId ?? null,
+    role: params.role,
+    latitude: params.point.latitude,
+    longitude: params.point.longitude,
+    heading: Number.isFinite(Number(params.heading)) ? Number(params.heading) : 0,
+    speed: params.speed ?? 0,
+    accuracy: params.accuracy ?? null,
+    is_online: true,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function getSnapshotFromState(state: any) {
+  return state?.snapshot ?? state?.navigationSnapshot ?? state ?? null;
+}
+
+function getLastNavigationUpdate(session: any) {
+  try {
+    const engine = typeof session?.getEngine === "function" ? session.getEngine() : null;
+    if (engine && typeof engine.getLastUpdate === "function") {
+      return engine.getLastUpdate();
+    }
+  } catch {}
+
+  return null;
+}
+
+function getPointFromNavigationState(state: any, params: UpdatePositionParams): Point {
+  const snapshot = getSnapshotFromState(state);
+  const lastUpdate = getLastNavigationUpdate(state?.session ?? null);
+
+  const point =
+    lastUpdate?.anchor?.markerPosition ??
+    lastUpdate?.motion?.position ??
+    snapshot?.anchor?.markerPosition ??
+    snapshot?.motion?.position ??
+    snapshot?.matchedPosition?.point ??
+    snapshot?.matchedPosition?.coordinate ??
+    snapshot?.currentPoint ??
+    snapshot?.position ??
+    {
+      latitude: params.latitude,
+      longitude: params.longitude,
+    };
+
+  return isValidPoint(point)
+    ? point
+    : {
+        latitude: params.latitude,
+        longitude: params.longitude,
+      };
+}
+
+function getHeadingFromNavigationState(state: any, params: UpdatePositionParams): number {
+  const snapshot = getSnapshotFromState(state);
+  const lastUpdate = getLastNavigationUpdate(state?.session ?? null);
+
+  const heading =
+    lastUpdate?.anchor?.heading ??
+    lastUpdate?.motion?.heading ??
+    snapshot?.anchor?.heading ??
+    snapshot?.motion?.heading ??
+    snapshot?.heading ??
+    params.heading ??
+    0;
+
+  const value = Number(heading);
+  return Number.isFinite(value) ? value : 0;
+}
 
 export function useBerriesMapNavigation({
   requestId,
@@ -51,11 +198,10 @@ export function useBerriesMapNavigation({
   const [driverPosition, setDriverPosition] = useState<any>(null);
   const [customerPosition, setCustomerPosition] = useState<any>(null);
   const [lastNavigationEvent, setLastNavigationEvent] = useState<any>(null);
-  const [networkStatus, setNetworkStatus] = useState<
-    "online" | "slow" | "offline" | "unknown"
-  >("unknown");
+  const [networkStatus, setNetworkStatus] = useState<NetworkStatus>("unknown");
 
   const routeSessionIdRef = useRef<string | null>(null);
+  const liveNavigationSessionRef = useRef<any>(new BerriesLiveNavigationSession());
 
   useEffect(() => {
     let mounted = true;
@@ -72,6 +218,18 @@ export function useBerriesMapNavigation({
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    const session = liveNavigationSessionRef.current;
+
+    if (typeof session?.configure === "function") {
+      session.configure({
+        requestId,
+        providerId: providerId ?? null,
+        mode: role === "driver" ? "to_pickup" : "preview",
+      });
+    }
+  }, [requestId, providerId, role]);
 
   const refreshRoute = useCallback(async () => {
     if (!requestId) return null;
@@ -96,15 +254,9 @@ export function useBerriesMapNavigation({
   }, [requestId]);
 
   const startRoute = useCallback(
-    async (params: {
-      routeMode: "pickup" | "dropoff" | "reroute" | "preview" | "navigation";
-      origin: Point;
-      destination: Point;
-      routePolyline?: any;
-      distanceMeters?: number | null;
-      durationSeconds?: number | null;
-      trafficDelaySeconds?: number | null;
-    }) => {
+    async (params: StartRouteParams) => {
+      if (!requestId) return null;
+
       const route = await createRouteSession({
         requestId,
         providerId: providerId ?? null,
@@ -122,18 +274,20 @@ export function useBerriesMapNavigation({
       });
 
       setActiveRoute(route);
-      routeSessionIdRef.current = route.id;
+      routeSessionIdRef.current = route?.id ?? null;
 
-      await createNavigationEvent({
-        requestId,
-        providerId: providerId ?? null,
-        routeSessionId: route.id,
-        eventType: "route_started",
-        message: "Navigation route started",
-        latitude: params.origin.latitude,
-        longitude: params.origin.longitude,
-        distanceToDestinationMeters: params.distanceMeters ?? null,
-      });
+      if (route?.id) {
+        await createNavigationEvent({
+          requestId,
+          providerId: providerId ?? null,
+          routeSessionId: route.id,
+          eventType: "route_started",
+          message: "Navigation route started",
+          latitude: params.origin.latitude,
+          longitude: params.origin.longitude,
+          distanceToDestinationMeters: params.distanceMeters ?? null,
+        });
+      }
 
       return route;
     },
@@ -141,14 +295,8 @@ export function useBerriesMapNavigation({
   );
 
   const updateMyPosition = useCallback(
-    async (params: {
-      latitude: number;
-      longitude: number;
-      heading?: number | null;
-      speed?: number | null;
-      accuracy?: number | null;
-    }) => {
-      if (!userId) return null;
+    async (params: UpdatePositionParams) => {
+      if (!requestId || !userId) return null;
 
       const position = await upsertLivePosition({
         requestId,
@@ -199,25 +347,15 @@ export function useBerriesMapNavigation({
 
   const sendNavigationEvent = useCallback(
     async (params: {
-      eventType:
-        | "route_started"
-        | "route_updated"
-        | "reroute_started"
-        | "reroute_completed"
-        | "turn_instruction"
-        | "lane_guidance"
-        | "driver_near_customer"
-        | "arrived_pickup"
-        | "trip_started"
-        | "arrived_destination"
-        | "trip_completed"
-        | "navigation_error";
+      eventType: NavigationEventType;
       message?: string | null;
       latitude?: number | null;
       longitude?: number | null;
       distanceToNextTurnMeters?: number | null;
       distanceToDestinationMeters?: number | null;
     }) => {
+      if (!requestId) return null;
+
       const event = await createNavigationEvent({
         requestId,
         providerId: providerId ?? null,
@@ -227,8 +365,7 @@ export function useBerriesMapNavigation({
         latitude: params.latitude ?? null,
         longitude: params.longitude ?? null,
         distanceToNextTurnMeters: params.distanceToNextTurnMeters ?? null,
-        distanceToDestinationMeters:
-          params.distanceToDestinationMeters ?? null,
+        distanceToDestinationMeters: params.distanceToDestinationMeters ?? null,
       });
 
       setLastNavigationEvent(event);
@@ -244,7 +381,7 @@ export function useBerriesMapNavigation({
       latitude?: number | null;
       longitude?: number | null;
     }) => {
-      if (!userId) return;
+      if (!requestId || !userId) return;
 
       try {
         await logVoiceInstruction({
@@ -279,7 +416,7 @@ export function useBerriesMapNavigation({
   );
 
   const checkNetwork = useCallback(async () => {
-    if (!userId) return;
+    if (!requestId || !userId) return;
 
     const result = await measureSupabaseLatency();
 
@@ -311,6 +448,150 @@ export function useBerriesMapNavigation({
     });
   }, [requestId, userId]);
 
+  const startLiveNavigation = useCallback(
+    async (params: {
+      route: any;
+      mode?: LiveNavigationMode;
+    }) => {
+      const session = liveNavigationSessionRef.current;
+      const mode = params.mode ?? (role === "driver" ? "to_pickup" : "preview");
+
+      if (typeof session?.configure === "function") {
+        session.configure({
+          requestId,
+          providerId: providerId ?? null,
+          mode,
+        });
+      }
+
+      const state =
+        typeof session?.start === "function"
+          ? await session.start(params.route, {
+              mode,
+              requestId,
+              providerId: providerId ?? null,
+            })
+          : null;
+
+      setActiveRoute((prev: any) => ({
+        ...(prev || {}),
+        route: params.route,
+        mode,
+      }));
+
+      return state;
+    },
+    [requestId, providerId, role]
+  );
+
+  const updateLiveNavigationPosition = useCallback(
+    async (params: UpdatePositionParams) => {
+      const session = liveNavigationSessionRef.current;
+
+      const state =
+        typeof session?.updatePosition === "function"
+          ? await session.updatePosition({
+              latitude: params.latitude,
+              longitude: params.longitude,
+              heading: params.heading ?? null,
+              speed: params.speed ?? 0,
+              accuracy: params.accuracy ?? null,
+              timestamp: params.timestamp ?? Date.now(),
+              source: params.source ?? "gps",
+            })
+          : null;
+
+      const snapshot = getSnapshotFromState(state);
+      const lastUpdate = getLastNavigationUpdate(session);
+
+      const point =
+        lastUpdate?.anchor?.markerPosition ??
+        lastUpdate?.motion?.position ??
+        snapshot?.anchor?.markerPosition ??
+        snapshot?.motion?.position ??
+        snapshot?.matchedPosition?.point ??
+        snapshot?.matchedPosition?.coordinate ??
+        snapshot?.currentPoint ??
+        snapshot?.position ??
+        {
+          latitude: params.latitude,
+          longitude: params.longitude,
+        };
+
+      const safePoint = isValidPoint(point)
+        ? point
+        : {
+            latitude: params.latitude,
+            longitude: params.longitude,
+          };
+
+      const rawHeading =
+        lastUpdate?.anchor?.heading ??
+        lastUpdate?.motion?.heading ??
+        snapshot?.anchor?.heading ??
+        snapshot?.motion?.heading ??
+        snapshot?.heading ??
+        params.heading ??
+        0;
+
+      const heading = Number.isFinite(Number(rawHeading)) ? Number(rawHeading) : 0;
+
+      const nextPosition = buildPositionRow({
+        point: safePoint,
+        heading,
+        speed: params.speed ?? 0,
+        accuracy: params.accuracy ?? null,
+        requestId,
+        providerId: providerId ?? null,
+        role,
+      });
+
+      if (role === "driver") setDriverPosition(nextPosition);
+      if (role === "customer") setCustomerPosition(nextPosition);
+
+      const remainingPolyline =
+        normalizePolyline(snapshot?.remainingRouteCoords).length > 0
+          ? normalizePolyline(snapshot?.remainingRouteCoords)
+          : normalizePolyline(snapshot?.remainingPolyline);
+
+      const traveledPolyline =
+        normalizePolyline(snapshot?.traveledRouteCoords).length > 0
+          ? normalizePolyline(snapshot?.traveledRouteCoords)
+          : normalizePolyline(snapshot?.traveledPolyline);
+
+      if (remainingPolyline.length > 0 || traveledPolyline.length > 0) {
+        setActiveRoute((prev: any) => ({
+          ...(prev || {}),
+          remaining_polyline: remainingPolyline.length > 0 ? remainingPolyline : prev?.remaining_polyline,
+          traveled_polyline: traveledPolyline.length > 0 ? traveledPolyline : prev?.traveled_polyline ?? [],
+          distance_meters: snapshot?.remainingDistanceMeters ?? snapshot?.distanceRemainingMeters ?? prev?.distance_meters ?? null,
+          duration_seconds: snapshot?.remainingDurationSeconds ?? snapshot?.durationRemainingSeconds ?? prev?.duration_seconds ?? null,
+        }));
+      }
+
+      const shouldReroute = Boolean(snapshot?.rerouteNeeded || snapshot?.shouldReroute);
+
+      if (shouldReroute && typeof session?.triggerReroute === "function") {
+        await session.triggerReroute(safePoint);
+      }
+
+      return state;
+    },
+    [requestId, providerId, role]
+  );
+
+  const stopLiveNavigation = useCallback((mode?: "completed" | "cancelled") => {
+    const session = liveNavigationSessionRef.current;
+
+    if (typeof session?.stop === "function") {
+      session.stop(mode === "cancelled" ? "cancelled" : "completed");
+    }
+  }, []);
+
+  const getLiveNavigationSession = useCallback(() => {
+    return liveNavigationSessionRef.current;
+  }, []);
+
   const finishRoute = useCallback(async () => {
     const routeSessionId = routeSessionIdRef.current;
     if (!routeSessionId) return null;
@@ -337,36 +618,36 @@ export function useBerriesMapNavigation({
     refreshRoute();
     refreshPositions();
 
-    const unsubscribePositions = subscribeToLivePositions(requestId, (pos) => {
+    const unsubscribePositions = subscribeToLivePositions(requestId, (pos: any) => {
       if (pos?.role === "driver") setDriverPosition(pos);
       if (pos?.role === "customer") setCustomerPosition(pos);
     });
 
-    const unsubscribeEvents = subscribeToNavigationEvents(requestId, (event) => {
+    const unsubscribeEvents = subscribeToNavigationEvents(requestId, (event: any) => {
       setLastNavigationEvent(event);
     });
 
     const routeChannel = supabase
-  .channel(`berries-route-session-${requestId}`)
-  .on(
-    "postgres_changes",
-    {
-      event: "*",
-      schema: "public",
-      table: "berries_route_sessions",
-      filter: `request_id=eq.${requestId}`,
-    },
-    async () => {
-      await refreshRoute();
-    }
-  )
-  .subscribe();
+      .channel(`berries-route-session-${requestId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "berries_route_sessions",
+          filter: `request_id=eq.${requestId}`,
+        },
+        async () => {
+          await refreshRoute();
+        }
+      )
+      .subscribe();
 
     return () => {
-  unsubscribePositions();
-  unsubscribeEvents();
-  supabase.removeChannel(routeChannel);
-};
+      unsubscribePositions();
+      unsubscribeEvents();
+      supabase.removeChannel(routeChannel);
+    };
   }, [requestId, refreshRoute, refreshPositions]);
 
   return {
@@ -386,5 +667,9 @@ export function useBerriesMapNavigation({
     speakAndLog,
     checkNetwork,
     finishRoute,
+    startLiveNavigation,
+    updateLiveNavigationPosition,
+    stopLiveNavigation,
+    getLiveNavigationSession,
   };
 }

@@ -1,5 +1,4 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useIsFocused } from "@react-navigation/native";
 import { router } from "expo-router";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -18,7 +17,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { VideoView, useVideoPlayer } from "expo-video";
-import { Audio } from "expo-av";
+import { useFocusEffect } from "expo-router";
+import {
+  createAudioPlayer,
+  setAudioModeAsync,
+  type AudioPlayer,
+} from "expo-audio";
 import { WebView } from "react-native-webview";
 import { supabase } from "../../../src/lib/supabase";
 
@@ -496,7 +500,6 @@ function BillboardVideoPlayer({
       style={styles.tvMedia}
       nativeControls={false}
       contentFit="cover"
-      allowsFullscreen={false}
     />
   );
 }
@@ -513,7 +516,7 @@ function AudioPlayerSlide({
   maxSeconds?: number | null;
 }) {
   useEffect(() => {
-    let sound: Audio.Sound | null = null;
+   let player: AudioPlayer | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let ended = false;
 
@@ -521,27 +524,17 @@ function AudioPlayerSlide({
       if (!uri || !isActive) return;
 
       try {
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: false,
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          shouldDuckAndroid: true,
-          playThroughEarpieceAndroid: false,
-        });
+        await setAudioModeAsync({
+  allowsRecording: false,
+  playsInSilentMode: true,
+  shouldPlayInBackground: false,
+  shouldRouteThroughEarpiece: false,
+});
 
-        const created = await Audio.Sound.createAsync(
-          { uri },
-          { shouldPlay: true, isMuted: false }
-        );
+       player = createAudioPlayer({ uri });
+player.play();
 
-        sound = created.sound;
-
-        sound.setOnPlaybackStatusUpdate((status: any) => {
-          if (status?.didJustFinish && !ended) {
-            ended = true;
-            onEnd();
-          }
-        });
+        
 
         if (maxSeconds && maxSeconds > 0) {
           timer = setTimeout(() => {
@@ -565,9 +558,11 @@ function AudioPlayerSlide({
     return () => {
       ended = true;
       if (timer) clearTimeout(timer);
-      if (sound) {
-        sound.unloadAsync().catch(() => {});
-      }
+      if (player) {
+  try {
+    player.pause();
+  } catch {}
+}
     };
   }, [uri, isActive, maxSeconds, onEnd]);
 
@@ -679,7 +674,7 @@ function BillboardMedia({
   return <View style={styles.tvFallbackMedia} />;
 }
 export default function CommunicationIndexScreen() {
-  const isFocused = useIsFocused();
+  const isFocused = true;
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -1609,12 +1604,12 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   tvMedia: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     width: "100%",
     height: "100%",
   },
   tvFallbackMedia: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#0b1220",
   },
   tvFallbackGlowOne: {
@@ -1645,7 +1640,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(168,85,247,0.16)",
   },
   tvOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "rgba(0,0,0,0.08)",
   },
   tvPlusButton: {
@@ -1945,7 +1940,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   audioScreen: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#07111f",
     alignItems: "center",
     justifyContent: "center",
@@ -1990,7 +1985,7 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   documentScreen: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#0b1220",
     alignItems: "center",
     justifyContent: "center",
@@ -2014,7 +2009,7 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   documentFullScreen: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#ffffff",
   },
   documentWebView: {
@@ -2022,7 +2017,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#ffffff",
   },
   documentLoading: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "#0b1220",
     alignItems: "center",
     justifyContent: "center",

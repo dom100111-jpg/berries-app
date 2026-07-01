@@ -16,7 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
-import { Video, ResizeMode } from "expo-av";
+import { VideoView, useVideoPlayer } from "expo-video";
 import { supabase } from "../../../src/lib/supabase";
 
 const PRODUCT_BUCKET = "marketplace-products";
@@ -136,6 +136,25 @@ function buildPublicUrl(bucket: string, path?: string | null, updatedAt?: string
     : encodeURIComponent(cleanPath);
 
   return `${publicUrl}${publicUrl.includes("?") ? "&" : "?"}v=${version}`;
+}
+
+function VideoPreview({
+  uri,
+}: {
+  uri: string;
+}) {
+  const player = useVideoPlayer(uri, (player) => {
+    player.loop = false;
+  });
+
+  return (
+    <VideoView
+      player={player}
+      style={styles.mediaPreview}
+      contentFit="cover"
+      nativeControls={false}
+    />
+  );
 }
 
 export default function IndividualSellerCreateProductScreen() {
@@ -765,14 +784,7 @@ export default function IndividualSellerCreateProductScreen() {
                         resizeMode="cover"
                       />
                     ) : (
-                      <Video
-                        source={{ uri: item.localUri }}
-                        style={styles.mediaPreview}
-                        useNativeControls={false}
-                        resizeMode={ResizeMode.COVER}
-                        isMuted
-                        shouldPlay={false}
-                      />
+                     <VideoPreview uri={item.localUri} />
                     )}
 
                     <View style={styles.mediaBadge}>

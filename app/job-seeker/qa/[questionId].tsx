@@ -16,7 +16,8 @@ import {
   View,
   Linking,
 } from "react-native";
-import { Video, ResizeMode } from "expo-av";
+import * as Audio from "expo-audio";
+import { VideoView, useVideoPlayer } from "expo-video";
 import { decode } from "base64-arraybuffer";
 import { SafeAreaView } from "react-native-safe-area-context";
 import ConversationHelper, { type PickedMedia } from "../../../src/components/ConversationHelper";
@@ -530,89 +531,80 @@ function UserAvatar({
     </View>
   );
 }
-
 function VideoAttachment({
   attachment,
 }: {
   attachment: ParsedAttachment;
 }) {
-  const videoRef = useRef<Video | null>(null);
-  const lastTapRef = useRef(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  const toggleInlinePlay = useCallback(async () => {
-    try {
-      if (!videoRef.current) return;
+  const player = useVideoPlayer(attachment.url, (playerInstance) => {
+    playerInstance.loop = false;
+  });
 
+  const toggleInlinePlay = useCallback(() => {
+    try {
       if (isPlaying) {
-        await videoRef.current.pauseAsync();
+        player.pause();
         setIsPlaying(false);
       } else {
-        await videoRef.current.playAsync();
+        player.play();
         setIsPlaying(true);
       }
     } catch (error) {
       console.error("inline video toggle error:", error);
     }
-  }, [isPlaying]);
+  }, [isPlaying, player]);
 
-  const openFullscreen = useCallback(async () => {
+  const openFullscreen = useCallback(() => {
     try {
-      if (!videoRef.current) return;
-      await videoRef.current.presentFullscreenPlayer();
+      player.play();
+      setIsPlaying(true);
     } catch (error) {
       console.error("fullscreen video error:", error);
     }
-  }, []);
-
-  const handleTap = useCallback(async () => {
-    const now = Date.now();
-    if (now - lastTapRef.current < 260) {
-      lastTapRef.current = 0;
-      await openFullscreen();
-      return;
-    }
-
-    lastTapRef.current = now;
-    await toggleInlinePlay();
-  }, [openFullscreen, toggleInlinePlay]);
+  }, [player]);
 
   return (
     <View style={styles.attachmentCard}>
-      <Pressable onPress={handleTap} style={styles.videoPressWrap}>
-        <Video
-          ref={(ref) => {
-            videoRef.current = ref;
-          }}
-          source={{ uri: attachment.url }}
+      <Pressable onPress={toggleInlinePlay} style={styles.videoPressWrap}>
+        <VideoView
+          player={player}
           style={styles.inlineVideo}
-          resizeMode={ResizeMode.COVER}
-          useNativeControls={false}
-          isLooping={false}
-          onPlaybackStatusUpdate={(status) => {
-            if (!status.isLoaded) return;
-            setIsPlaying(!!status.isPlaying);
-          }}
+          contentFit="cover"
+          nativeControls
         />
 
         <View style={styles.videoOverlay}>
-          <Text style={styles.videoOverlayIcon}>{isPlaying ? "❚❚" : "▶"}</Text>
+          <Text style={styles.videoOverlayIcon}>
+            {isPlaying ? "❚❚" : "▶"}
+          </Text>
         </View>
       </Pressable>
 
       <View style={styles.videoButtonsRow}>
-        <Pressable onPress={toggleInlinePlay} style={styles.videoActionButton}>
+        <Pressable
+          onPress={toggleInlinePlay}
+          style={styles.videoActionButton}
+        >
           <Text style={styles.videoActionButtonText}>
             {isPlaying ? "Pause" : "Play"}
           </Text>
         </Pressable>
 
-        <Pressable onPress={openFullscreen} style={styles.videoActionButton}>
-          <Text style={styles.videoActionButtonText}>Fullscreen</Text>
+        <Pressable
+          onPress={openFullscreen}
+          style={styles.videoActionButton}
+        >
+          <Text style={styles.videoActionButtonText}>
+            Open
+          </Text>
         </Pressable>
       </View>
 
-      <Text style={styles.attachmentHint}>Tap once to play. Double tap for full screen.</Text>
+      <Text style={styles.attachmentHint}>
+        Tap to play video
+      </Text>
     </View>
   );
 }

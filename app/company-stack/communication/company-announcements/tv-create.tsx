@@ -16,7 +16,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystemLegacy from "expo-file-system/legacy";
-import { Audio } from "expo-av";
+import {
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from "expo-audio";
 import { decode } from "base64-arraybuffer";
 import { supabase } from "../../../../src/lib/supabase";
 
@@ -203,7 +209,8 @@ export default function TVCreateScreen() {
   const [pickedFiles, setPickedFiles] = useState<PickedFile[]>([]);
   const [globalVoiceOverlay, setGlobalVoiceOverlay] = useState<PickedFile | null>(null);
 
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+const recorderState = useAudioRecorderState(audioRecorder);
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [errorText, setErrorText] = useState("");
 
@@ -261,12 +268,6 @@ export default function TVCreateScreen() {
     loadData();
   }, [loadData]);
 
-  useEffect(() => {
-    return () => {
-      if (recording) recording.stopAndUnloadAsync().catch(() => {});
-    };
-  }, [recording]);
-
   // ─── PERMISSIONS ────────────────────────────────────────────────────────────
   const requestGalleryPermission = useCallback(async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -286,14 +287,16 @@ export default function TVCreateScreen() {
     return true;
   }, []);
 
-  const requestMicrophonePermission = useCallback(async () => {
-    const permission = await Audio.requestPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert("Permission needed", "Please allow microphone access first.");
-      return false;
-    }
-    return true;
-  }, []);
+ const requestMicrophonePermission = useCallback(async () => {
+  const permission = await AudioModule.requestRecordingPermissionsAsync();
+
+  if (!permission.granted) {
+    Alert.alert("Permission needed", "Please allow microphone access first.");
+    return false;
+  }
+
+  return true;
+}, []);
 
   // ─── FILE PICKERS ────────────────────────────────────────────────────────────
   const addPickedFiles = useCallback((files: PickedFile[]) => {
@@ -416,54 +419,60 @@ export default function TVCreateScreen() {
     }
   }, [addPickedFiles, requestCameraPermission]);
 
-  const toggleVoiceRecording = useCallback(async () => {
-    try {
-      if (recordingBusy) return;
-      setRecordingBusy(true);
+ const toggleVoiceRecording = useCallback(async () => {
+  try {
+    if (recordingBusy) return;
+    setRecordingBusy(true);
 
-      if (recording) {
-        const activeRecording = recording;
-        setRecording(null);
+    if (recorderState.isRecording) {
+      await audioRecorder.stop();
 
-        try {
-          await activeRecording.stopAndUnloadAsync();
-        } catch (error: any) {
-          console.log("recording stop warning:", error?.message || error);
-        }
-
-        const uri = activeRecording.getURI();
-        if (uri) {
-          setGlobalVoiceOverlay({
-            localId: makeId(),
-            uri,
-            name: `voice-overlay-${Date.now()}.m4a`,
-            mimeType: "audio/m4a",
-            kind: "audio",
-            size: null,
-          });
-        }
-        return;
-      }
-
-      const micOk = await requestMicrophonePermission();
-      if (!micOk) return;
-
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        shouldPlayInBackground: false,
       });
 
-      const created = new Audio.Recording();
-      await created.prepareToRecordAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
-      await created.startAsync();
-      setGlobalVoiceOverlay(null);
-      setRecording(created);
-    } catch (error: any) {
-      Alert.alert("Recording failed", error?.message || "Could not record voice.");
-    } finally {
-      setRecordingBusy(false);
+      const uri = audioRecorder.uri;
+
+      if (uri) {
+        setGlobalVoiceOverlay({
+          localId: makeId(),
+          uri,
+          name: `voice-overlay-${Date.now()}.m4a`,
+          mimeType: "audio/m4a",
+          kind: "audio",
+          size: null,
+        });
+      }
+
+      return;
     }
-  }, [recording, recordingBusy, requestMicrophonePermission]);
+
+    const micOk = await requestMicrophonePermission();
+    if (!micOk) return;
+
+    await setAudioModeAsync({
+      allowsRecording: true,
+      playsInSilentMode: true,
+      shouldPlayInBackground: false,
+    });
+
+    setGlobalVoiceOverlay(null);
+
+    await audioRecorder.prepareToRecordAsync();
+    audioRecorder.record();
+  } catch (error: any) {
+    Alert.alert("Recording failed", error?.message || "Could not record voice.");
+  } finally {
+    setRecordingBusy(false);
+  }
+}, [
+  audioRecorder,
+  recorderState.isRecording,
+  recordingBusy,
+  requestMicrophonePermission,
+]);
 
   // ─── UPLOAD FILE ─────────────────────────────────────────────────────────────
   const uploadPickedFile = useCallback(
@@ -889,10 +898,11 @@ export default function TVCreateScreen() {
             <MediaIconButton icon="[CAM]" label="Camera" onPress={takePhoto} />
             <MediaIconButton icon="[REC]" label="Record" onPress={recordVideo} />
             <MediaIconButton
-              icon={recording ? "[STOP]" : "[MIC]"}
-              label={recording ? "Stop" : "Voice"}
+            icon={recorderState.isRecording ? "[STOP]" : "[MIC]"}
+label={recorderState.isRecording ? "Stop" : "Voice"}
+dark={recorderState.isRecording}
               onPress={toggleVoiceRecording}
-              dark={!!recording}
+            
             />
           </View>
         </View>

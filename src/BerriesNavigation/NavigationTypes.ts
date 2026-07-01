@@ -90,6 +90,56 @@ export type BerriesLaneGuidance = {
   roadSigns?: BerriesRoadSign[];
 };
 
+
+export type BerriesNavigationDisplayMode =
+  | "normal"
+  | "idle_cruise"
+  | "idle_minimap"
+  | "arrival"
+  | "off_route";
+
+export type BerriesManeuverUrgency = "none" | "far" | "soon" | "now" | "arrival";
+
+export type BerriesLaneModel = {
+  directions: string[];
+  active: boolean;
+  recommended: boolean;
+};
+
+export type BerriesManeuverPrediction = {
+  stepIndex: number;
+  maneuverType: BerriesRoadSignType;
+  maneuverIcon: string;
+  instruction: string;
+  roadName: string | null;
+  roadShield: string | null;
+  distanceMeters: number | null;
+  distanceText: string;
+  urgency: BerriesManeuverUrgency;
+  laneText: string;
+  lanes: BerriesLaneModel[];
+  isCrucial: boolean;
+  isMinor: boolean;
+};
+
+export type BerriesIdleNavigationState = {
+  enabled: boolean;
+  eligible: boolean;
+  active: boolean;
+  displayMode: BerriesNavigationDisplayMode;
+  reason: string;
+  showMinimap: boolean;
+  dimMap: boolean;
+  blackScreen: boolean;
+  title: string;
+  subtitle: string;
+  distanceText: string;
+  etaText: string;
+  remainingText: string;
+  nextWakeUpMeters: number | null;
+  nextWakeUpSeconds: number | null;
+};
+
 export type BerriesRouteStep = {
   index: number;
   instruction: string;
@@ -114,6 +164,11 @@ export type BerriesRouteStep = {
 
   lanes?: string[];
   laneGuidance?: BerriesLaneGuidance;
+  laneModels?: BerriesLaneModel[];
+  roadShield?: string | null;
+  maneuverType?: BerriesRoadSignType;
+  isCrucialManeuver?: boolean;
+  isMinorManeuver?: boolean;
 
   trafficLevel?: BerriesTrafficLevel;
   alerts?: BerriesRoadAlert[];
@@ -125,6 +180,12 @@ export type BerriesRouteAlternative = {
   durationSeconds: number;
   summary: string;
   coords: BerriesLatLng[];
+  distanceText?: string;
+  durationText?: string;
+  trafficLevel?: BerriesTrafficLevel;
+  trafficDelaySeconds?: number;
+  routeLabel?: "fastest" | "shortest" | "balanced" | "alternative";
+  provider?: "google_routes" | "google_directions";
 };
 
 export type BerriesRoute = {
@@ -167,6 +228,12 @@ export type BerriesRoute = {
   hasHighway?: boolean;
 
   alternatives?: BerriesRouteAlternative[];
+  selectedAlternativeId?: string | null;
+  routeChoiceLabel?: "fastest" | "shortest" | "balanced" | "alternative";
+
+  etaConfidence?: "low" | "medium" | "high";
+  etaReason?: string;
+  spatialCellId?: string | null;
 };
 
 export type BerriesRerouteReason =
@@ -180,6 +247,7 @@ export type BerriesRerouteReason =
 export type BerriesCameraMode =
   | "overview"
   | "follow"
+  | "recenter_transition"
   | "turn"
   | "lane"
   | "arrival"
@@ -276,6 +344,17 @@ export type BerriesNavigationSnapshot = {
 
   cameraSuggestion?: BerriesCameraSuggestion | null;
   voicePrompt?: BerriesVoicePrompt | null;
+
+  etaConfidence?: "low" | "medium" | "high";
+  etaReason?: string;
+  offRouteMeters?: number;
+  snapped?: boolean;
+  routeProgress?: number;
+
+  currentInstruction?: BerriesManeuverPrediction | null;
+  nextInstruction?: BerriesManeuverPrediction | null;
+  idleNavigation?: BerriesIdleNavigationState | null;
+  displayMode?: BerriesNavigationDisplayMode;
 };
 
 export type BerriesTrafficInfo = {
@@ -302,4 +381,20 @@ export type BerriesEnhancedRoute = {
   incidents?: BerriesRouteIncident[];
   restrictions?: BerriesRouteRestriction;
   alternatives?: BerriesRouteAlternative[];
+  selectedAlternativeId?: string | null;
+  routeChoiceLabel?: "fastest" | "shortest" | "balanced" | "alternative";
+
+  etaConfidence?: "low" | "medium" | "high";
+  etaReason?: string;
+  spatialCellId?: string | null;
+};
+export type BerriesVehicleMarkerMode = "parked" | "navigation";
+
+export type BerriesVehicleMarker = {
+  mode: BerriesVehicleMarkerMode;
+  coordinate: BerriesLatLng;
+  heading: number;
+  anchor: { x: number; y: number };
+  imageKey: "parked_suv" | "navigation_suv";
+  visible: boolean;
 };
