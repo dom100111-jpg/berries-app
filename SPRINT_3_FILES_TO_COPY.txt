@@ -1,0 +1,16 @@
+SPRINT 3 MODIFIED/NEW FILES
+
+Paste these paths into the matching locations inside your existing berries-work project:
+
+src/BerriesClassroom/ClassroomLiveState.ts
+src/BerriesClassroom/ClassroomRecoveryEngine.ts
+src/BerriesClassroom/ClassroomRealtime.ts
+src/BerriesClassroom/ClassroomSession.ts
+src/BerriesClassroom/LiveClassroomScreen.tsx
+src/BerriesClassroom/TeacherControlsPanel.tsx
+src/BerriesClassroom/ConnectedDisplayEngine.ts
+src/BerriesClassroom/ClassroomMediaRoom.tsx
+src/BerriesClassroom/index.ts
+supabase/migrations/20260721000100_berries_classroom_sprint3_live_teaching.sql
+
+Then run the SQL migration in Supabase before testing Sprint 3.

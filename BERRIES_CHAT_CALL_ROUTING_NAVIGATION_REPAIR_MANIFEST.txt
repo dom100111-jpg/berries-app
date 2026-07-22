@@ -1,0 +1,19 @@
+MODIFIED
+app/_layout.tsx
+app.json
+src/BerriesChat/ChatCallProvider.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ChatCallScreen.tsx
+src/BerriesChat/ChatIncomingCallScreen.tsx
+src/BerriesChat/ConversationScreen.tsx
+supabase/functions/chat-call-notify/index.ts
+
+NEW
+assets/sounds/berries-incoming.wav
+supabase/migrations/20260807000100_berries_chat_call_routing_navigation_repair.sql
+INSTALL_BERRIES_CHAT_CALL_ROUTING_NAVIGATION_REPAIR.md
+BERRIES_CHAT_CALL_ROUTING_NAVIGATION_REPAIR_MANIFEST.txt
+BERRIES_CHAT_CALL_ROUTING_NAVIGATION_REPAIR_TEST_CHECKLIST.md
+
+PACKAGES
+No new packages.

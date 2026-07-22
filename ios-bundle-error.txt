@@ -1,0 +1,55 @@
+env: load .env.local .env
+[bacons/apple-targets] Expo config is missing required ios.appleTeamId property. Find this in Xcode and add to the Expo Config to correct. iOS builds may fail until this is corrected.
+env: export EXPO_PUBLIC_SUPABASE_URL EXPO_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_SUPABASE_ANON_KEY NEXT_PUBLIC_SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY VERCEL_OIDC_TOKEN
+Starting Metro Bundler
+iOS node_modules/expo-router/entry.js ░░░░░░░░░░░░░░░░  0.0% (0/1)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (10/32)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% ( 69/863)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% ( 94/873)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (186/881)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (267/883)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (350/886)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (382/899)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (410/902)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 25.0% (436/902)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 27.6% (480/915)
+iOS node_modules/expo-router/entry.js ▓▓▓▓░░░░░░░░░░░░ 30.3% (507/921)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓░░░░░░░░░░░ 35.0% (546/923)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓░░░░░░░░░░ 38.7% (574/923)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓░░░░░░░░░░ 42.7% (606/927)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓░░░░░░░░░ 47.9% (642/928)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓░░░░░░░░ 50.3% (658/928)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓░░░░░░░░ 53.4% (678/928)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓░░░░░░░░ 56.1% ( 808/1093)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% ( 873/1215)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% ( 910/2844)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% (1131/3115)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% (1251/3228)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% (1632/3228)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 56.4% (2074/3228)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓░░░░░░░ 61.0% (2522/3228)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓░░░░ 75.2% (2820/3251)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓░░░░ 78.4% (2924/3303)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░ 84.9% (3113/3379)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░ 87.8% (3335/3600)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░ 87.8% (3418/3680)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░ 90.3% (3550/3768)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░ 95.7% (3809/3922)
+iOS node_modules/expo-router/entry.js ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░ 97.2% (3979/4037)
+iOS Bundling failed 119418ms node_modules/expo-router/entry.js (4264 modules)
+Error: Unable to resolve module ../../../src/BerriesChat/ContactsScreen from /Users/apple/Desktop/berries-work/app/chat/new.tsx: 
+
+None of these files exist:
+  * ../src/BerriesChat/ContactsScreen(.ios.ts|.native.ts|.ts|.ios.tsx|.native.tsx|.tsx|.ios.mjs|.native.mjs|.mjs|.ios.js|.native.js|.js|.ios.jsx|.native.jsx|.jsx|.ios.json|.native.json|.json|.ios.cjs|.native.cjs|.cjs|.ios.scss|.native.scss|.scss|.ios.sass|.native.sass|.sass|.ios.css|.native.css|.css)
+  * ../src/BerriesChat/ContactsScreen
+[0m[31m[1m>[22m[39m[90m 1 |[39m [36mexport[39m { [36mdefault[39m } [36mfrom[39m [32m"../../../src/BerriesChat/ContactsScreen"[39m[33m;[39m
+ [90m   |[39m                          [31m[1m^[22m[39m
+ [90m 2 |[39m[0m
+
+Import stack:
+
+ app/chat/new.tsx
+ | import "../../../src/BerriesChat/ContactsScreen"
+
+ app (require.context)
+

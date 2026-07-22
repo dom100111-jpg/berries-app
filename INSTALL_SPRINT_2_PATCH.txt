@@ -1,0 +1,40 @@
+BERRIES PRIVATE TEACHER — SPRINT 2 MODULES 1–4 PATCH
+====================================================
+
+This ZIP contains ONLY the new and modified Sprint 2 files.
+It does not contain the full Berries project or node_modules.
+
+HOW TO INSTALL
+--------------
+1. Make a backup copy of your current berries-work project.
+2. Extract this ZIP.
+3. Open the extracted folder.
+4. Copy the included "src" folder.
+5. Paste it into the ROOT of your berries-work project — the same place where
+   your existing src folder is located.
+6. Choose Merge folders and Replace files when your computer asks.
+
+The final file locations must be:
+
+berries-work/src/BerriesClassroom/ClassroomGameProvider.ts          NEW
+berries-work/src/BerriesClassroom/ClassroomResourceDock.tsx         REPLACE
+berries-work/src/BerriesClassroom/ClassroomResourceEngine.ts        REPLACE
+berries-work/src/BerriesClassroom/UniversalSearchEngine.ts          REPLACE
+berries-work/src/BerriesClassroom/UniversalSearchPanel.tsx          REPLACE
+berries-work/src/BerriesClassroom/WebResourcePanel.tsx              REPLACE
+berries-work/src/BerriesClassroom/WebSearchProvider.ts              REPLACE
+berries-work/src/BerriesClassroom/index.ts                          REPLACE
+
+Do not paste these files into app/, components/, or the project root individually.
+Keep all eight files inside src/BerriesClassroom exactly as supplied.
+
+WHAT THIS PATCH ADDS
+--------------------
+- Classroom game providers for Wordwall, Kahoot, Quizizz, Baamboozle,
+  Toy Theater, and PBS Kids.
+- Game results inside Universal Search.
+- Games open as classroom resource layers above the permanent whiteboard.
+- Multiple resource/game layers in the classroom dock.
+- Teacher lock/unlock control for game interaction.
+- Teacher game reset control.
+- Realtime-compatible resource state fields and reconnect-safe defaults.

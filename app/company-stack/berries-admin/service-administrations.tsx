@@ -444,6 +444,16 @@ export default function BerriesServiceAdministrationsScreen() {
 
         <View style={styles.actions}>
           <Pressable
+            style={[styles.actionBtn, { backgroundColor: GREEN }]}
+            onPress={() => router.push("/company-stack/berries-admin/create-assign-admin" as any)}
+          >
+            <Icon name="account-plus-outline" size={16} color="#ffffff" />
+            <Text style={styles.actionText}>Create / Assign Admin</Text>
+          </Pressable>
+        </View>
+
+        <View style={[styles.actions, { marginTop: 6 }]}>
+          <Pressable
             style={styles.actionBtn}
             onPress={() => router.push("/company-stack/berries-admin/city-admin-applications" as any)}
           >

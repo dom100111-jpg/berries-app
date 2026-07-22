@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import { berriesManagementService } from "../../../../../src/services/BerriesManagementService";
 
 type PayoutRow = {
   id: string;
@@ -106,35 +107,13 @@ export default function RideAdminPayouts() {
 
   const loadPayouts = useCallback(async () => {
     try {
-      setMissingTable(false);
-
-      const [payoutResult, providerResult, requestResult] = await Promise.all([
-        supabase.from("transport_payouts_requests").select("*").order("created_at", { ascending: false }).limit(500),
-        supabase.from("transport_provider_profiles").select("id,full_name,phone,email").limit(1000),
-        supabase
-          .from("transport_requests")
-          .select("id,status,provider_id,accepted_provider_id,estimated_fare,fare,currency")
-          .limit(1000),
-      ]);
-
-      if (providerResult.error) throw providerResult.error;
-      if (requestResult.error) throw requestResult.error;
-
-      if (payoutResult.error) {
-        setMissingTable(true);
-        setPayouts([]);
-      } else {
-        setPayouts((payoutResult.data || []) as PayoutRow[]);
-      }
-
-      setProviders((providerResult.data || []) as ProviderRow[]);
-      setRequests((requestResult.data || []) as RequestRow[]);
-    } catch (e: any) {
-      Alert.alert("Payouts error", e?.message || "Failed to load ride payouts.");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+      const finance = await berriesManagementService.getRideAdminFinance();
+      const requestData = await berriesManagementService.getScopedRideRequests(null, 1000);
+      setPayouts(finance.payouts as PayoutRow[]);
+      setProviders(finance.providers.map((row:any)=>({ id:row.provider_id, full_name:row.full_name, name:row.display_name })) as ProviderRow[]);
+      setRequests(requestData as RequestRow[]);
+    } catch(e:any){ Alert.alert("Payouts error", e?.message || "Failed to load scoped payouts."); }
+    finally { setLoading(false); setRefreshing(false); }
   }, []);
 
   useEffect(() => {

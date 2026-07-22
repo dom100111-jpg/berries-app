@@ -14,6 +14,7 @@ import { supabase } from "../../../../../src/lib/supabase";
 type RideRequestRow = {
   id: string;
   customer_id?: string | null;
+  customer_user_id?: string | null;
   user_id?: string | null;
   provider_id?: string | null;
   driver_id?: string | null;
@@ -56,6 +57,7 @@ export default function CompletedTripBridgeScreen() {
 
       const customerId =
         ride?.customer_id ||
+        ride?.customer_user_id ||
         ride?.user_id ||
         "";
 

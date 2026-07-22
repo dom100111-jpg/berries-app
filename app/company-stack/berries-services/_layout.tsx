@@ -1,32 +1,9 @@
 // app/company-stack/berries-services/_layout.tsx
 // BERRIES SERVICES LAYOUT
-// Keeps Berries Services stable.
-// The feed, profile, posts, comments, DMs, and service screens stay under one layout.
+// Registers all service sub-stacks so Expo Router can resolve nested routes.
 
-import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { Stack, router } from "expo-router";
+import { Stack } from "expo-router";
 import React from "react";
-import { Pressable } from "react-native";
-
-const DARK = "#111827";
-
-function BackToServices() {
-  return (
-    <Pressable
-      onPress={() => router.replace("/company-stack/berries-services" as any)}
-      hitSlop={12}
-      style={{
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <MaterialCommunityIcons name="chevron-left" size={24} color={DARK} />
-    </Pressable>
-  );
-}
 
 export default function BerriesServicesLayout() {
   return (
@@ -40,6 +17,25 @@ export default function BerriesServicesLayout() {
       }}
     >
       <Stack.Screen name="index" />
+      <Stack.Screen name="feed" />
+      <Stack.Screen name="register" />
+      <Stack.Screen name="plumbing" />
+      <Stack.Screen name="private-teacher" />
+      <Stack.Screen name="ride" />
+      <Stack.Screen name="towing" />
+      <Stack.Screen name="delivery" />
+      <Stack.Screen name="truck" />
+      <Stack.Screen name="ambulance" />
+      <Stack.Screen name="logistics" />
+      <Stack.Screen name="bus" />
+      <Stack.Screen name="motorcycle" />
+      <Stack.Screen name="electrician" />
+      <Stack.Screen name="cleaning" />
+      <Stack.Screen name="mechanic" />
+      <Stack.Screen name="gardening" />
+      <Stack.Screen name="education" />
+      <Stack.Screen name="nursing" />
+      <Stack.Screen name="babysitting" />
       <Stack.Screen name="profile" />
       <Stack.Screen name="provider-review-profile" />
       <Stack.Screen name="create-post" />

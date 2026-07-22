@@ -1,33 +1,17 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import ServiceHubScreen from "../../../../src/components/berries-services/ServiceHubScreen";
 
-export default function Screen() {
+export default function TruckHub() {
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Berries truck</Text>
-      <Text style={styles.text}>This service screen is ready.</Text>
-    </View>
+    <ServiceHubScreen
+      serviceType="truck"
+      title="Berries Truck"
+      providerTitle="Truck"
+      description="Heavy transport, truck bookings, and moving support."
+      icon="truck-outline"
+      color="#64748b"
+      dashboardPath="/company-stack/berries-services/truck/provider/dashboard"
+      registerPath="/company-stack/berries-services/truck/provider/register"
+    />
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#111827",
-    marginBottom: 8,
-  },
-  text: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#64748b",
-    textAlign: "center",
-  },
-});

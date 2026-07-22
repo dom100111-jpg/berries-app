@@ -1,0 +1,13 @@
+Sprint 2 Private Teacher patch: 8 source files
+
+NEW:
+src/BerriesClassroom/ClassroomGameProvider.ts
+
+MODIFIED / REPLACE:
+src/BerriesClassroom/ClassroomResourceDock.tsx
+src/BerriesClassroom/ClassroomResourceEngine.ts
+src/BerriesClassroom/UniversalSearchEngine.ts
+src/BerriesClassroom/UniversalSearchPanel.tsx
+src/BerriesClassroom/WebResourcePanel.tsx
+src/BerriesClassroom/WebSearchProvider.ts
+src/BerriesClassroom/index.ts

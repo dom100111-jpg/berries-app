@@ -1,0 +1,35 @@
+BERRIES CHAT SPRINT 3 — FILE MANIFEST
+
+MODIFIED
+app.json
+app/_layout.tsx
+app/company-stack/chat/[conversationId].tsx
+src/BerriesChat/ChatHomeScreen.tsx
+
+NEW ROUTES
+app/chat/calls.tsx
+app/chat/call/[callId].tsx
+app/chat/incoming/[callId].tsx
+
+NEW CHAT CALL FILES
+src/BerriesChat/ChatCallTypes.ts
+src/BerriesChat/ChatCallEngine.ts
+src/BerriesChat/ChatCallProvider.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ChatCallScreen.tsx
+src/BerriesChat/ChatIncomingCallScreen.tsx
+src/BerriesChat/ChatCallsScreen.tsx
+
+DATABASE
+supabase/migrations/20260726000100_berries_chat_sprint3_audio_video_calls.sql
+
+EDGE FUNCTIONS
+supabase/functions/chat-call-token/deno.json
+supabase/functions/chat-call-token/index.ts
+supabase/functions/chat-call-notify/deno.json
+supabase/functions/chat-call-notify/index.ts
+
+DOCUMENTATION
+INSTALL_CHAT_SPRINT3.md
+CHAT_SPRINT3_FILE_MANIFEST.txt
+CHAT_SPRINT3_TEST_CHECKLIST.md

@@ -17,6 +17,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import { berriesManagementService } from "../../../../../src/services/BerriesManagementService";
 
 type ProviderRow = {
   id: string;
@@ -87,25 +88,12 @@ export default function RideAdminProviders() {
 
   const loadProviders = useCallback(async () => {
     try {
-      const [{ data: providerData, error: providerError }, { data: requestData, error: requestError }] =
-        await Promise.all([
-          supabase
-            .from("transport_provider_profiles")
-            .select("*")
-            .order("created_at", { ascending: false })
-            .limit(1000),
-          supabase
-            .from("transport_requests")
-            .select("id,status,provider_id,accepted_provider_id,estimated_fare,fare,created_at")
-            .order("created_at", { ascending: false })
-            .limit(1000),
-        ]);
-
-      if (providerError) throw providerError;
-      if (requestError) throw requestError;
-
-      setProviders((providerData || []) as ProviderRow[]);
-      setRequests((requestData || []) as RequestRow[]);
+      const [providerData, requestData] = await Promise.all([
+        berriesManagementService.getScopedRideProviders(),
+        berriesManagementService.getScopedRideRequests(null, 1000),
+      ]);
+      setProviders(providerData.map((row: any) => ({ ...row, id: row.provider_id, user_id: row.provider_user_id, status: row.provider_status })) as ProviderRow[]);
+      setRequests(requestData as RequestRow[]);
     } catch (e: any) {
       Alert.alert("Providers error", e?.message || "Failed to load ride providers.");
     } finally {

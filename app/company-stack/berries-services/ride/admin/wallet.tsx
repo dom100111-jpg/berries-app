@@ -22,6 +22,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import { berriesManagementService } from "../../../../../src/services/BerriesManagementService";
 
 const BLUE = "#0f67ff";
 const GREEN = "#16a34a";
@@ -132,53 +133,14 @@ export default function BerriesRideAdminWallet() {
 
   const loadData = useCallback(async () => {
     try {
-      const [adminWalletResult, payoutResult, driverAlertResult, proofResult] =
-        await Promise.all([
-          supabase
-            .from("transport_admin_wallets")
-            .select("id,country_code,balance,currency,created_at,updated_at")
-            .order("updated_at", { ascending: false }),
-          supabase
-            .from("transport_payout_requests")
-            .select(
-              "id,provider_id,amount,currency,status,bank_name,account_name,account_number,processed_by,processed_at,created_at"
-            )
-            .order("created_at", { ascending: false })
-            .limit(300),
-          supabase
-            .from("transport_driver_wallets")
-            .select("id,provider_id,debt_balance,currency,is_blocked,blocked_reason,updated_at")
-            .or("debt_balance.gt.0,is_blocked.eq.true")
-            .order("updated_at", { ascending: false })
-            .limit(300),
-          supabase
-            .from("payment_proofs")
-            .select(
-              "id,payment_id,uploaded_by,file_name,file_type,storage_bucket,storage_path,public_url,created_at"
-            )
-            .order("created_at", { ascending: false })
-            .limit(100),
-        ]);
-
-      if (adminWalletResult.error) throw adminWalletResult.error;
-      if (payoutResult.error) throw payoutResult.error;
-      if (driverAlertResult.error) throw driverAlertResult.error;
-      if (proofResult.error) {
-        // payment_proofs may exist but RLS can block it; keep wallet usable.
-        setPaymentProofs([]);
-      } else {
-        setPaymentProofs((proofResult.data || []) as PaymentProofRow[]);
-      }
-
-      setAdminWallets((adminWalletResult.data || []) as AdminWalletRow[]);
-      setPayouts((payoutResult.data || []) as PayoutRequestRow[]);
-      setDriverAlerts((driverAlertResult.data || []) as DriverWalletAlertRow[]);
+      const finance = await berriesManagementService.getRideAdminFinance();
+      setAdminWallets(finance.wallets as AdminWalletRow[]);
+      setPayouts(finance.payouts as PayoutRequestRow[]);
+      setDriverAlerts(finance.debts.map((row: any) => ({ id: row.id, provider_id: row.provider_id, debt_balance: row.debt_balance, currency: row.currency, is_blocked: row.is_blocked, blocked_reason: row.blocked_reason, updated_at: row.updated_at })) as DriverWalletAlertRow[]);
+      setPaymentProofs([]);
     } catch (error: any) {
-      Alert.alert("Admin Wallet", error?.message || "Could not load admin finance monitor.");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+      Alert.alert("Admin Wallet", error?.message || "Could not load scoped admin finance.");
+    } finally { setLoading(false); setRefreshing(false); }
   }, []);
 
   useEffect(() => {

@@ -1,0 +1,13 @@
+INSTALL_STUDIO_MODULE1_PHOTO_EDITOR.md
+STUDIO_MODULE1_CHANGE_REPORT.md
+STUDIO_MODULE1_FILE_MANIFEST.txt
+STUDIO_MODULE1_PHOTO_EDITOR_TEST_CHECKLIST.md
+app/chat/studio/[projectId].tsx
+app.json
+package.json
+src/BerriesChat/StudioEngine.ts
+src/BerriesChat/StudioPhotoCanvas.tsx
+src/BerriesChat/StudioPhotoEditorScreen.tsx
+src/BerriesChat/StudioPhotoUtils.ts
+src/BerriesChat/StudioProjectEditorScreen.tsx
+src/BerriesChat/StudioTypes.ts

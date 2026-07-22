@@ -1,0 +1,15 @@
+MODIFIED
+app/company-stack/chat/[conversationId].tsx
+src/BerriesChat/ChatCallTypes.ts
+src/BerriesChat/ChatCallEngine.ts
+src/BerriesChat/ChatIncomingCallScreen.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ChatCallScreen.tsx
+
+NEW
+supabase/migrations/20260804000100_berries_chat_call_state_hotfix.sql
+INSTALL_BERRIES_CHAT_CALL_HOTFIX.md
+BERRIES_CHAT_CALL_HOTFIX_MANIFEST.txt
+
+PACKAGES
+No new packages.

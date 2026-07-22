@@ -1,0 +1,41 @@
+BERRIES STUDIO MODULE 4 — AI IMAGE PATCH FILE MANIFEST
+
+MODIFIED EXISTING FILES
+src/BerriesChat/StudioPhotoEditorScreen.tsx
+supabase/config.toml
+
+NEW STUDIO SOURCE FILES
+src/BerriesChat/StudioAIImageEngine.ts
+src/BerriesChat/StudioAIImagePanel.tsx
+
+NEW SUPABASE EDGE FUNCTION
+supabase/functions/studio-image-ai/deno.json
+supabase/functions/studio-image-ai/index.ts
+
+NEW SQL MIGRATION
+supabase/migrations/20260802000100_berries_studio_module4_ai_images.sql
+
+INSTALLATION / PACKAGE DOCUMENTS
+INSTALL_STUDIO_MODULE4_AI_IMAGES.md
+STUDIO_MODULE4_PACKAGES.md
+STUDIO_MODULE4_FILE_MANIFEST.txt
+STUDIO_MODULE4_TEST_CHECKLIST.md
+STUDIO_MODULE4_CHANGE_REPORT.md
+
+EXPLICITLY NOT MODIFIED OR INCLUDED
+Private Teacher / BerriesClassroom files
+Existing Chat conversation files
+Chat calls and groups
+Stream feed and Live engines
+Studio Module 2 video timeline files
+Studio Module 3 audio/caption files
+Other Berries services
+package.json
+package-lock.json
+app.json
+node_modules
+.expo
+.git
+.env files
+build output
+API keys or Supabase service-role keys

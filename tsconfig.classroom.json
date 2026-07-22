@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/BerriesClassroom/**/*.ts",
+    "src/BerriesClassroom/**/*.tsx",
+    "src/lib/supabase.ts",
+    "src/services/TeacherService.ts",
+    "app/classroom-display.tsx",
+    "app/company-stack/berries-services/private-teacher/classroom-v1.tsx"
+  ],
+  "exclude": [
+    "supabase/functions/**"
+  ]
+}

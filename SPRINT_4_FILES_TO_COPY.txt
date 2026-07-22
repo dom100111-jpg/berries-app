@@ -1,0 +1,22 @@
+FILES ADDED
+
+src/BerriesClassroom/ClassroomAI.ts
+src/BerriesClassroom/ClassroomAIEngine.ts
+src/BerriesClassroom/ClassroomAIPanel.tsx
+supabase/functions/classroom-ai/index.ts
+supabase/functions/classroom-ai/deno.json
+supabase/migrations/20260722000100_berries_classroom_sprint4_ai_teacher.sql
+
+FILES MODIFIED
+
+src/BerriesClassroom/LiveClassroomScreen.tsx
+src/BerriesClassroom/ClassroomTypes.ts
+src/BerriesClassroom/index.ts
+supabase/migrations/20260721000100_berries_classroom_sprint3_live_teaching.sql
+
+DOCUMENTATION
+
+README_FIRST_SPRINT_4.txt
+SPRINT_4_INSTALL.md
+SPRINT_4_FILES_TO_COPY.txt
+SPRINT_4_CHANGE_REPORT.md

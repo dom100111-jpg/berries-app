@@ -21,6 +21,7 @@ import {
 } from "@expo/vector-icons";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import { berriesManagementService } from "../../../../../src/services/BerriesManagementService";
 
 const BUCKET = "transport-verifications";
 
@@ -290,155 +291,28 @@ export default function AdminProviderVerificationScreen() {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-
+      const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError) throw authError;
-
       const userId = authData.user?.id;
-
-      if (!userId) {
-        setIsAdmin(false);
-        return;
-      }
-
+      if (!userId) { setIsAdmin(false); return; }
       setAdminUserId(userId);
-
-      const { data: adminData, error: adminError } =
-        await supabase
-          .from("transport_admins")
-          .select("*")
-          .eq("user_id", userId)
-          .eq("is_active", true)
-          .maybeSingle();
-
-      if (adminError) throw adminError;
-
-      const admin = adminData as AdminRow | null;
-
-      const allowed =
-        admin?.role === "owner" ||
-        admin?.role === "admin" ||
-        admin?.role === "manager";
-
-      setIsAdmin(!!allowed);
-      setAdminRole(admin?.role || "");
-
-      if (!allowed) {
-        setProviders([]);
-        setDriverVerifications([]);
-        setVehicles([]);
-        setSignedUrls({});
-        return;
-      }
-
-      const {
-  data: providerData,
-  error: providerError,
-} = await supabase
-  .from("transport_provider_profiles")
-  .select("*")
-  .eq("verification_status", "pending")
-  .order("created_at", {
-    ascending: false,
-  });
-
-      if (providerError) throw providerError;
-
-      const {
-        data: verificationData,
-        error: verificationError,
-      } = await supabase
-        .from("transport_driver_verifications")
-        .select("*")
-        .order("created_at", {
-          ascending: false,
-        });
-
-      if (verificationError) {
-        throw verificationError;
-      }
-
-      const {
-        data: vehicleData,
-        error: vehicleError,
-      } = await supabase
-        .from("transport_vehicles")
-        .select("*")
-        .order("created_at", {
-          ascending: false,
-        });
-
-      if (vehicleError) throw vehicleError;
-
-      const nextProviders =
-        (providerData || []) as ProviderProfileRow[];
-
-      const nextVerifications =
-        (verificationData ||
-          []) as DriverVerificationRow[];
-
-      const nextVehicles =
-        (vehicleData || []) as VehicleRow[];
-
-      setProviders(nextProviders);
-      setDriverVerifications(nextVerifications);
-      setVehicles(nextVehicles);
-
-      const filePaths: string[] = [];
-
-      nextVerifications.forEach((item) => {
-        [
-          item.selfie_url,
-          item.id_document_url,
-          item.driver_license_url,
-        ].forEach((filePath) => {
-          const cleaned = cleanPath(filePath);
-          if (cleaned) filePaths.push(cleaned);
-        });
-      });
-
-      nextVehicles.forEach((item) => {
-        [
-          item.vehicle_front_photo_url,
-          item.vehicle_back_photo_url,
-          item.vehicle_left_photo_url,
-          item.vehicle_right_photo_url,
-          item.vehicle_interior_photo_url,
-          item.license_disk_photo_url,
-        ].forEach((filePath) => {
-          const cleaned = cleanPath(filePath);
-          if (cleaned) filePaths.push(cleaned);
-        });
-      });
-
-      const uniquePaths = Array.from(
-        new Set(filePaths)
-      );
-
-      const nextSignedUrls: SignedUrlMap = {};
-
-      await Promise.all(
-        uniquePaths.map(async (filePath) => {
-          const url = await getSignedUrl(filePath);
-          if (url) {
-            nextSignedUrls[filePath] = url;
-          }
-        })
-      );
-
-      setSignedUrls(nextSignedUrls);
-    } catch (error: any) {
-      Alert.alert(
-        "Error",
-        error?.message ||
-          "Failed to load provider verification data."
-      );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+      const scope = await berriesManagementService.getAdminScope("ride");
+      const scopedProviders = await berriesManagementService.getScopedRideProviders();
+      setIsAdmin(!!scope); setAdminRole(scope?.role || "");
+      if (!scope) { setProviders([]); setDriverVerifications([]); setVehicles([]); setSignedUrls({}); return; }
+      const nextProviders = scopedProviders.filter((row:any)=>String(row.verification_status||"").toLowerCase()==="pending").map((row:any)=>({ ...row, id:row.provider_id, user_id:row.provider_user_id, status:row.provider_status })) as ProviderProfileRow[];
+      const ids = nextProviders.map(p=>p.id);
+      if (!ids.length) { setProviders([]); setDriverVerifications([]); setVehicles([]); setSignedUrls({}); return; }
+      const [verificationResult, vehicleResult] = await Promise.all([
+        supabase.from("transport_driver_verifications").select("*").in("user_id", nextProviders.map(p=>p.user_id)).order("created_at",{ascending:false}),
+        supabase.from("transport_vehicles").select("*").in("provider_id", ids).order("created_at",{ascending:false}),
+      ]);
+      if (verificationResult.error) throw verificationResult.error;
+      if (vehicleResult.error) throw vehicleResult.error;
+      setProviders(nextProviders); setDriverVerifications((verificationResult.data||[]) as DriverVerificationRow[]); setVehicles((vehicleResult.data||[]) as VehicleRow[]);
+      setSignedUrls({});
+    } catch(error:any){ Alert.alert("Provider verification", error?.message || "Could not load scoped provider applications."); }
+    finally { setLoading(false); setRefreshing(false); }
   }, []);
 
   useEffect(() => {

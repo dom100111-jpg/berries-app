@@ -1,0 +1,28 @@
+name: My DeepSeek Config
+version: 1.0.0
+schema: v1
+
+models:
+  # Main model - DeepSeek (cheap & good!)
+  - name: deepseek-chat
+    provider: openai
+    model: deepseek-chat
+    apiKey: sk-e40282acb47c4d7e8acc01cf87abf128 
+    apiBase: https://api.deepseek.com/v1
+    roles:
+      - chat
+      - edit
+      - apply
+    defaultCompletionOptions:
+      contextLength: 128000
+      maxTokens: 8192
+
+  # Free local model (no API key needed)
+  - name: qwen2.5-coder-7b
+    provider: ollama
+    model: qwen2.5-coder:7b
+    roles:
+      - apply
+      - autocomplete
+      - chat
+      - edit

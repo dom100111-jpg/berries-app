@@ -1,0 +1,22 @@
+BERRIES CHAT SPRINT 1 — CORRECTED MODIFIED/NEW FILES
+
+MODIFIED
+app/(tabs)/chat.tsx
+app/company-stack/chat/index.tsx
+app/company-stack/chat/[conversationId].tsx
+
+NEW
+src/BerriesChat/ChatTypes.ts
+src/BerriesChat/ChatUtils.ts
+src/BerriesChat/ChatEngine.ts
+supabase/migrations/20260724000100_berries_chat_sprint1_whatsapp_conversations.sql
+INSTALL_CHAT_SPRINT1.md
+CHAT_SPRINT1_FILE_MANIFEST.txt
+CHAT_SPRINT1_TEST_CHECKLIST.md
+
+REUSED WITHOUT REPLACING
+src/components/ConversationHelper.tsx
+
+The conversation screen imports the project's existing ConversationHelper directly.
+It also reuses ConversationHelper.readUriAsBase64Safe(), expo-file-system/legacy,
+Base64 decoding to ArrayBuffer, and the existing chat-media Supabase upload flow.

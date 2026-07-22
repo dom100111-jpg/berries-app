@@ -39,11 +39,12 @@ export type BerriesMapMarker = {
 export type BerriesMapPolyline = {
   id: string;
   coordinates: BerriesLatLng[];
-  kind?: "remaining" | "traveled" | "glow" | "lane" | "center" | "custom";
+  kind?: "remaining" | "traveled" | "glow" | "lane" | "center" | "custom" | "maneuver-sign";
   strokeWidth?: number;
   strokeColor?: string;
   zIndex?: number;
   visible?: boolean;
+  lineDashPattern?: number[];
   metadata?: Record<string, unknown>;
 };
 

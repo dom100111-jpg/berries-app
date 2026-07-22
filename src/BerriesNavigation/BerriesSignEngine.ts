@@ -25,6 +25,53 @@ export type BerriesSignKind =
   | "roundabout"
   | "arrive";
 
+// MaterialCommunityIcons names for each sign kind — used by instruction card UI
+export const BERRIES_SIGN_ICONS: Record<BerriesSignKind, string> = {
+  straight: "arrow-up-bold",
+  turn_left: "arrow-left-bold",
+  turn_right: "arrow-right-bold",
+  slight_left: "arrow-top-left",
+  slight_right: "arrow-top-right",
+  sharp_left: "arrow-left-bold",
+  sharp_right: "arrow-right-bold",
+  u_turn: "arrow-u-left-top",
+  keep_left: "arrow-left-top",
+  keep_right: "arrow-right-top",
+  merge_left: "arrow-bottom-left",
+  merge_right: "arrow-bottom-right",
+  fork_left: "call-split",
+  fork_right: "call-split",
+  exit: "exit-run",
+  roundabout: "rotate-360",
+  arrive: "flag-checkered",
+};
+
+const actionSignKinds = new Set<BerriesSignKind>([
+  "turn_left",
+  "turn_right",
+  "slight_left",
+  "slight_right",
+  "sharp_left",
+  "sharp_right",
+  "u_turn",
+  "keep_left",
+  "keep_right",
+  "merge_left",
+  "merge_right",
+  "fork_left",
+  "fork_right",
+  "exit",
+  "roundabout",
+]);
+
+export function getBerriesSignKindForStep(step?: BerriesRouteStep | null): BerriesSignKind {
+  return new BerriesSignEngine().getKind(step);
+}
+
+export function isBerriesActionSignKind(kind?: BerriesSignKind | null) {
+  return !!kind && actionSignKinds.has(kind);
+}
+
 export type BerriesNavigationSign = {
   kind: BerriesSignKind;
   icon: string;
@@ -36,6 +83,9 @@ export type BerriesNavigationSign = {
   laneText: string;
   nextIcon?: string | null;
   nextRoadName?: string | null;
+  nextKind?: BerriesSignKind | null;
+  nextText?: string | null;
+  nextDistanceText?: string | null;
   voiceText: string;
   stepIndex: number;
 };

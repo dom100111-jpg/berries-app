@@ -38,6 +38,20 @@ type MenuItem = {
 
 const MENU: MenuItem[] = [
   {
+    title: "Provider Enforcement",
+    subtitle: "Monitor active, blocked and removed providers",
+    icon: "account-lock-outline",
+    color: RED,
+    path: "/company-stack/berries-admin/provider-enforcement",
+  },
+  {
+    title: "Provider Blacklist",
+    subtitle: "Review and manually clear permanent provider blocks",
+    icon: "account-cancel-outline",
+    color: DARK,
+    path: "/company-stack/berries-admin/provider-blacklist",
+  },
+  {
     title: "City Admin Applications",
     subtitle: "Approve 5-star drivers to become city admins",
     icon: "account-star",

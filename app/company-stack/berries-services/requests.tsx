@@ -1,7 +1,7 @@
 // app/company-stack/berries-services/requests.tsx
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -22,12 +22,17 @@ type RequestItem = {
 };
 
 export default function BerriesRequestsScreen() {
+  const { serviceType } = useLocalSearchParams<{ serviceType?: string }>();
   const [loading, setLoading] = useState(true);
   const [requests, setRequests] = useState<RequestItem[]>([]);
+  const selectedService = String(serviceType || "").trim().toLowerCase();
+  const serviceTitle = selectedService
+    ? selectedService.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    : "";
 
   useEffect(() => {
     loadRequests();
-  }, []);
+  }, [selectedService]);
 
   async function loadRequests() {
     try {
@@ -58,7 +63,11 @@ export default function BerriesRequestsScreen() {
         },
       ];
 
-      setRequests(demo);
+      setRequests(
+        selectedService
+          ? demo.filter((item) => item.service.toLowerCase().replace(/\s+/g, "-") === selectedService)
+          : demo
+      );
     } finally {
       setLoading(false);
     }
@@ -111,9 +120,23 @@ export default function BerriesRequestsScreen() {
         </Pressable>
 
         <Text style={styles.headerTitle}>
-          My Requests
+          {serviceTitle ? `Request ${serviceTitle}` : "My Requests"}
         </Text>
       </View>
+
+      {serviceTitle ? (
+        <View style={styles.requestHero}>
+          <View style={styles.requestHeroIcon}>
+            <MaterialCommunityIcons name="clipboard-plus-outline" size={22} color="#ffffff" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.requestHeroTitle}>{serviceTitle} customer request</Text>
+            <Text style={styles.requestHeroText}>
+              Requests are matched by service, city, and approved provider availability.
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       <FlatList
         data={requests}
@@ -175,6 +198,42 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: "900",
     color: "#111827",
+  },
+
+  requestHero: {
+    margin: 10,
+    marginBottom: 0,
+    backgroundColor: "#ffffff",
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#dbeafe",
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+
+  requestHeroIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "#0f67ff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  requestHeroTitle: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: "#111827",
+  },
+
+  requestHeroText: {
+    marginTop: 3,
+    fontSize: 10,
+    lineHeight: 14,
+    fontWeight: "700",
+    color: "#64748b",
   },
 
   card: {

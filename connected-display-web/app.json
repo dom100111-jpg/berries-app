@@ -1,0 +1,15 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "d7ccf823-7a64-448f-8a92-034dc2d37244"
+      }
+    },
+    "ios": {
+      "bundleIdentifier": "com.sandiledominicdlamini.berriesclassroomdisplay",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    }
+  }
+}

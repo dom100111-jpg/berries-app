@@ -1,40 +1,22 @@
 import { Stack } from "expo-router";
-import { useEffect } from "react";
-import { getSocketService } from "../src/services/SocketService";
+import Constants, { ExecutionEnvironment } from "expo-constants";
+import { registerGlobals, setupIOSAudioManagement } from "@livekit/react-native";
+import ChatCallProvider from "../src/BerriesChat/ChatCallProvider";
+import { getChatCallAppleAudioConfiguration } from "../src/BerriesChat/ChatCallAudioRoute";
 
-// 🔴 Your Supabase Realtime WebSocket URL
-const SOCKET_URL = "wss://izypoumijotguixznldf.supabase.co/realtime/v1/websocket";
+// Expo Go does not contain LiveKit's native WebRTC module. Register the
+// LiveKit globals only inside a native development or production build.
+if (Constants.executionEnvironment !== ExecutionEnvironment.StoreClient) {
+  registerGlobals({ autoConfigureAudioSession: false });
+  setupIOSAudioManagement(false, getChatCallAppleAudioConfiguration);
+}
 
 export default function RootLayout() {
-  useEffect(() => {
-    // Initialize the socket when the app starts
-    const socket = getSocketService(SOCKET_URL, {
-      autoConnect: true,
-      reconnectAttempts: 10,
-      heartbeatInterval: 15000,
-    });
-
-    // Optional: Listen for connection events for debugging
-    socket.on((event) => {
-      if (event.type === "connect") {
-        console.log("✅ Socket connected to Supabase Realtime!");
-      }
-      if (event.type === "disconnect") {
-        console.log("❌ Socket disconnected:", event.reason);
-      }
-      if (event.type === "reconnecting") {
-        console.log(`🔄 Reconnecting (attempt ${event.attempt})`);
-      }
-      if (event.type === "error") {
-        console.error("🚨 Socket error:", event.error);
-      }
-    });
-
-    // Cleanup on unmount
-    return () => {
-      socket.disconnect();
-    };
-  }, []);
-
-  return <Stack screenOptions={{ headerShown: false }} />;
+  // Supabase's client is the only owner of Realtime/Phoenix sockets. Opening
+  // the raw endpoint here produced malformed frames without a `topic` key.
+  return (
+    <ChatCallProvider>
+      <Stack screenOptions={{ headerShown: false }} />
+    </ChatCallProvider>
+  );
 }

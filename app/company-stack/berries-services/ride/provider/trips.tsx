@@ -237,21 +237,19 @@ export default function BerriesProviderTripsScreen() {
     }
 
     if (isCompletedTrip(item.status)) {
-      router.push({
-        pathname: "/company-stack/berries-services/ride/complete" as any,
-        params: {
-          requestId: item.id,
-          serviceType: "ride",
-          providerId: item.accepted_provider_id || item.provider_id || item.driver_id || "",
-          fare: String(item.estimated_fare || ""),
-          currency: String(item.currency || ""),
-          returnTo: "/company-stack/berries-services/ride/provider/trips",
-        },
-      } as any);
+      Alert.alert(
+        "Completed trip",
+        [
+          `Fare: ${money(item.estimated_fare, item.currency)}`,
+          `Your earning: ${money(Number(item.estimated_fare || 0) * 0.8, item.currency)}`,
+          `Completed: ${item.completed_at ? new Date(item.completed_at).toLocaleString() : "Recorded"}`,
+        ].join("\n"),
+      );
       return;
     }
 
-    router.push(`/company-stack/berries-services/ride/trip/${item.id}` as any);
+    // Active driver trips have one canonical owner: the provider dashboard.
+    router.push("/company-stack/berries-services/ride/provider/dashboard" as any);
   }
 
   function renderTrip(item: RideRequestRow) {

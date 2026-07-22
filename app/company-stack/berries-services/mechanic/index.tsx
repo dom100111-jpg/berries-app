@@ -1,33 +1,7 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import ServiceHubScreen from "../../../../src/components/berries-services/ServiceHubScreen";
+import { GENERIC_SERVICE_CONFIGS } from "../../../../src/components/berries-services/genericServiceConfigs";
 
-export default function Screen() {
-  return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Berries mechanic</Text>
-      <Text style={styles.text}>This service screen is ready.</Text>
-    </View>
-  );
+export default function MechanicHub() {
+  return <ServiceHubScreen {...GENERIC_SERVICE_CONFIGS.mechanic} />;
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#111827",
-    marginBottom: 8,
-  },
-  text: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#64748b",
-    textAlign: "center",
-  },
-});

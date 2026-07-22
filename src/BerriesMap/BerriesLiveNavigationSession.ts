@@ -448,7 +448,7 @@ export class BerriesLiveNavigationSession {
         await this.safePersist(() =>
           this.persistence.createRouteSession?.({
             route: newRoute,
-            mode: "reroute",
+            mode: "rerouting",
             requestId: this.state.requestId,
             providerId: this.state.providerId,
           }),

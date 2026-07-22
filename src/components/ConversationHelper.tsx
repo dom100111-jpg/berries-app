@@ -105,6 +105,7 @@ type ConversationHelperProps = {
   initialTargetLang?: string;
   showTopControls?: boolean;
   onTargetLangChange?: (code: string) => void;
+  onRecordingStateChange?: (recording: boolean) => void;
 };
 
 function safeOptionalString(value: string | null | undefined) {
@@ -324,6 +325,7 @@ export default function ConversationHelper({
   initialTargetLang = "en",
   showTopControls = true,
   onTargetLangChange,
+  onRecordingStateChange,
 }: ConversationHelperProps) {
   const [translatorOn, setTranslatorOn] = useState(true);
   const [targetLang, setTargetLang] = useState(initialTargetLang);
@@ -578,10 +580,26 @@ const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
   };
 
   const pickVideo = async () => {
+    const emitDocumentVideo = async () => {
+      const fallback = await DocumentPicker.getDocumentAsync({
+        multiple: false,
+        copyToCacheDirectory: true,
+        type: "video/*",
+      });
+      if (fallback.canceled || !fallback.assets?.[0]) return;
+      const asset = fallback.assets[0];
+      const fileName = ensureFileName(asset.name, "video", getExtensionFromName(asset.name || asset.uri, "mp4"));
+      await emitPickedMedia({
+        kind: "video",
+        uri: await ensureReadableLocalUri(asset.uri),
+        name: fileName,
+        mimeType: normalizeVideoMimeType(asset.mimeType, fileName),
+      });
+    };
+
     try {
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-      if (!permission.granted) {
+      if (!permission.granted && permission.accessPrivileges !== "limited") {
         Alert.alert("Permission needed", "Please allow photo library access first.");
         return;
       }
@@ -590,28 +608,30 @@ const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
         mediaTypes: ["videos"] as any,
         quality: 1,
         allowsEditing: false,
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Current,
       });
-
       if (result.canceled || !result.assets?.[0]) return;
-
       const asset = result.assets[0];
       const safeName = safeOptionalString(asset.fileName);
-      const fileName = ensureFileName(
-        safeName,
-        "video",
-        getExtensionFromName(safeName ?? asset.uri, "mp4")
-      );
-
-      const readableUri = await ensureReadableLocalUri(asset.uri);
-
+      const fileName = ensureFileName(safeName, "video", getExtensionFromName(safeName ?? asset.uri, "mp4"));
       await emitPickedMedia({
         kind: "video",
-        uri: readableUri,
+        uri: await ensureReadableLocalUri(asset.uri),
         name: fileName,
         mimeType: normalizeVideoMimeType(asset.mimeType, fileName),
       });
     } catch (error: any) {
-      Alert.alert("Picker failed", error?.message || "Could not pick video.");
+      const message = String(error?.message || error || "");
+      if (message.includes("PHPhotosErrorDomain") || message.includes("3164") || message.includes("iCloud")) {
+        try {
+          await emitDocumentVideo();
+          return;
+        } catch (fallbackError: any) {
+          Alert.alert("Video unavailable", fallbackError?.message || "Download the video to this iPhone and try again.");
+          return;
+        }
+      }
+      Alert.alert("Picker failed", message || "Could not pick video.");
     }
   };
 
@@ -769,6 +789,7 @@ const handlePressAudio = async () => {
       setRecordingMs(0);
       setPendingAudioMs(0);
       setLocalRecordingActive(true);
+      onRecordingStateChange?.(true);
 
       if (recordingTimer.current) clearInterval(recordingTimer.current);
       recordingTimer.current = setInterval(() => {
@@ -791,12 +812,14 @@ const handlePressAudio = async () => {
 
     if (!uri) {
       setLocalRecordingActive(false);
+      onRecordingStateChange?.(false);
       return;
     }
 
     setPendingAudioUri(uri);
     setPendingAudioMs(recordingMs);
     setLocalRecordingActive(false);
+    onRecordingStateChange?.(false);
 
     await setAudioModeAsync({
       allowsRecording: false,
@@ -805,6 +828,7 @@ const handlePressAudio = async () => {
   } catch (error: any) {
     Alert.alert("Audio", error?.message || "Could not record voice note.");
     setLocalRecordingActive(false);
+    onRecordingStateChange?.(false);
   } finally {
     setSendingAudio(false);
   }
@@ -1045,7 +1069,10 @@ const handlePressAudio = async () => {
         </View>
 
         <Pressable
-          onPress={onPressEmoji}
+          onPress={() => {
+            if (onPressEmoji) onPressEmoji();
+            else onOriginalChange(`${originalValue}${originalValue ? " " : ""}😊`);
+          }}
           style={styles.sideIconButton}
           hitSlop={8}
         >

@@ -1419,7 +1419,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
   },
   modalBackdropTouch: {
-    ...StyleSheet.absoluteFill,
+    ...StyleSheet.absoluteFillObject,
   },
   modalCard: {
     width: "100%",

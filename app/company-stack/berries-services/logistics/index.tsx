@@ -1,33 +1,17 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import ServiceHubScreen from "../../../../src/components/berries-services/ServiceHubScreen";
 
-export default function Screen() {
+export default function LogisticsHub() {
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Berries logistics</Text>
-      <Text style={styles.text}>This service screen is ready.</Text>
-    </View>
+    <ServiceHubScreen
+      serviceType="logistics"
+      title="Berries Logistics"
+      providerTitle="Logistics"
+      description="Commercial logistics, fleet jobs, and transport support."
+      icon="warehouse"
+      color="#8b5cf6"
+      dashboardPath="/company-stack/berries-services/logistics/provider/dashboard"
+      registerPath="/company-stack/berries-services/logistics/provider/register"
+    />
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#111827",
-    marginBottom: 8,
-  },
-  text: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#64748b",
-    textAlign: "center",
-  },
-});

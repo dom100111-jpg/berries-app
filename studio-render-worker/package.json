@@ -1,0 +1,13 @@
+{
+  "name": "berries-studio-render-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.100.1",
+    "express": "^5.1.0"
+  }
+}

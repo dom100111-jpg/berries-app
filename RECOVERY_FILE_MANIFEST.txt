@@ -1,0 +1,38 @@
+Berries Classroom recovery files
+
+Replace/add these paths exactly:
+
+app/classroom-display.tsx
+connected-display-web/index.html
+connected-display-web/package.json
+connected-display-web/package-lock.json
+connected-display-web/src/main.js
+connected-display-web/src/style.css
+connected-display-web/vercel.json
+package.json
+package-lock.json
+tsconfig.classroom.json
+src/services/TeacherService.ts
+src/components/ConversationHelper.tsx
+src/BerriesClassroom/ChatEngine.ts
+src/BerriesClassroom/ClassroomRealtime.ts
+src/BerriesClassroom/ClassroomChatPanel.tsx
+src/BerriesClassroom/ClassroomSession.ts
+src/BerriesClassroom/ClassroomToolbar.tsx
+src/BerriesClassroom/ClassroomTypes.ts
+src/BerriesClassroom/ConnectedDisplayEngine.ts
+src/BerriesClassroom/ConnectedDisplayPanel.tsx
+src/BerriesClassroom/InfiniteWhiteboard.tsx
+src/BerriesClassroom/LiveClassroomScreen.tsx
+src/BerriesClassroom/MaterialsEngine.ts
+src/BerriesClassroom/MaterialsStudioPanel.tsx
+src/BerriesClassroom/MaterialViewer.tsx
+src/BerriesClassroom/PersistenceEngine.ts
+src/BerriesClassroom/PresentationEngine.ts
+src/BerriesClassroom/TeachingTools.ts
+src/BerriesClassroom/TeachingToolRenderer.tsx
+src/BerriesClassroom/TranslationEngine.ts
+src/BerriesClassroom/WhiteboardTools.ts
+supabase/migrations/20260720000100_berries_classroom_recovery_and_display.sql
+
+Also read BERRIES_CLASSROOM_RECOVERY_INSTALL.md before building.

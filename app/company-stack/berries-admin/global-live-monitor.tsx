@@ -33,6 +33,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../src/lib/supabase";
 import { BerriesCameraDirector } from "../../../src/BerriesNavigation";
+import CityBoundaryOverlay from "../../../src/components/berries-services/CityBoundaryOverlay";
 
 const { width } = Dimensions.get("window");
 
@@ -326,6 +327,30 @@ function makeGlobalRowFromRide(
   };
 }
 
+function makeGlobalRowFromScopedRideProvider(row: any): GlobalLiveRow | null {
+  const latitude = row.location_lat ?? row.current_lat ?? null;
+  const longitude = row.location_lng ?? row.current_lng ?? null;
+  if (!validCoord(latitude, longitude)) return null;
+  return {
+    id: `ride-provider-${row.provider_id}`,
+    service_type: "ride",
+    request_id: row.active_request_id || null,
+    provider_id: row.provider_id,
+    provider_name: row.display_name || row.full_name || null,
+    provider_phone: row.phone || null,
+    country_code: row.country_code || null,
+    city: row.city || row.service_area || null,
+    status: row.active_request_id ? (row.active_request_status || "active") : (row.is_online === false ? "offline" : "online"),
+    latitude: Number(latitude),
+    longitude: Number(longitude),
+    heading: row.location_heading ?? row.current_heading ?? null,
+    speed: row.location_speed ?? 0,
+    accuracy: row.location_accuracy ?? null,
+    updated_at: row.location_updated_at || row.provider_updated_at || null,
+    created_at: row.created_at || null,
+  };
+}
+
 export default function GlobalLiveMonitorScreen() {
   const mapRef = useRef<MapView | null>(null);
   const cameraDirectorRef = useRef(new BerriesCameraDirector());
@@ -335,6 +360,7 @@ export default function GlobalLiveMonitorScreen() {
   const [countries, setCountries] = useState<CountryRow[]>([]);
   const [selectedService, setSelectedService] = useState("all");
   const [selectedCountry, setSelectedCountry] = useState("all");
+  const [selectedCity, setSelectedCity] = useState("all");
   const [selectedRow, setSelectedRow] = useState<GlobalLiveRow | null>(null);
   const [showList, setShowList] = useState(true);
   const [autoFollow, setAutoFollow] = useState(true);
@@ -356,12 +382,68 @@ export default function GlobalLiveMonitorScreen() {
         .order("updated_at", { ascending: false })
         .limit(700);
 
+      let scopedRideProviderRows: GlobalLiveRow[] = [];
+      try {
+        const [rideProvidersResult, rideLocationsResult] = await Promise.all([
+          supabase
+            .from("transport_provider_profiles")
+            .select("id,user_id,provider_type,full_name,display_name,phone,country_code,city,service_area,status,verification_status,is_available,is_accepting_rides,current_lat,current_lng,current_heading,updated_at")
+            .in("provider_type", ["ride_driver", "both"])
+            .eq("verification_status", "approved")
+            .neq("status", "rejected")
+            .limit(2000),
+          supabase
+            .from("transport_live_locations")
+            .select("provider_id,request_id,latitude,longitude,lat,lng,heading,speed,accuracy,is_online,updated_at")
+            .order("updated_at", { ascending: false })
+            .limit(3000),
+        ]);
+        if (rideProvidersResult.error) throw rideProvidersResult.error;
+        if (rideLocationsResult.error) throw rideLocationsResult.error;
+        const latestByProvider = new Map<string, any>();
+        (rideLocationsResult.data || []).forEach((location: any) => {
+          if (!location.provider_id || latestByProvider.has(location.provider_id)) return;
+          latestByProvider.set(location.provider_id, location);
+        });
+        scopedRideProviderRows = (rideProvidersResult.data || [])
+          .map((provider: any) => {
+            const location = latestByProvider.get(provider.id);
+            return makeGlobalRowFromScopedRideProvider({
+              provider_id: provider.id,
+              full_name: provider.full_name,
+              display_name: provider.display_name,
+              phone: provider.phone,
+              country_code: provider.country_code,
+              city: provider.city,
+              service_area: provider.service_area,
+              is_online: location?.is_online ?? provider.is_available ?? provider.is_accepting_rides,
+              current_lat: provider.current_lat,
+              current_lng: provider.current_lng,
+              current_heading: provider.current_heading,
+              location_lat: location?.latitude ?? location?.lat,
+              location_lng: location?.longitude ?? location?.lng,
+              location_heading: location?.heading,
+              location_speed: location?.speed,
+              location_accuracy: location?.accuracy,
+              location_updated_at: location?.updated_at,
+              provider_updated_at: provider.updated_at,
+              active_request_id: location?.request_id || null,
+            });
+          })
+          .filter(Boolean) as GlobalLiveRow[];
+      } catch {
+        scopedRideProviderRows = [];
+      }
+
       if (!globalResult.error && Array.isArray(globalResult.data) && globalResult.data.length) {
-        setLiveRows(
-          (globalResult.data as GlobalLiveRow[]).filter((row) =>
-            validCoord(row.latitude, row.longitude)
-          )
-        );
+        const globalRows = (globalResult.data as GlobalLiveRow[]).filter((row) => validCoord(row.latitude, row.longitude));
+        const byKey = new Map<string, GlobalLiveRow>();
+        [...globalRows, ...scopedRideProviderRows].forEach((row) => {
+          const key = row.service_type === "ride" && row.provider_id ? `ride:${row.provider_id}` : `${row.service_type}:${row.id}`;
+          const previous = byKey.get(key);
+          if (!previous || new Date(row.updated_at || 0).getTime() >= new Date(previous.updated_at || 0).getTime()) byKey.set(key, row);
+        });
+        setLiveRows(Array.from(byKey.values()));
         return;
       }
 
@@ -415,7 +497,13 @@ export default function GlobalLiveMonitorScreen() {
         )
         .filter((row) => validCoord(row.latitude, row.longitude));
 
-      setLiveRows(rows);
+      const byKey = new Map<string, GlobalLiveRow>();
+      [...rows, ...scopedRideProviderRows].forEach((row) => {
+        const key = row.service_type === "ride" && row.provider_id ? `ride:${row.provider_id}` : `${row.service_type}:${row.id}`;
+        const previous = byKey.get(key);
+        if (!previous || new Date(row.updated_at || 0).getTime() >= new Date(previous.updated_at || 0).getTime()) byKey.set(key, row);
+      });
+      setLiveRows(Array.from(byKey.values()));
     } catch (error: any) {
       Alert.alert("Global Live Monitor", error?.message || "Could not load global live monitor.");
     } finally {
@@ -473,9 +561,13 @@ export default function GlobalLiveMonitorScreen() {
         selectedCountry === "all" ||
         String(row.country_code || "").toUpperCase() === selectedCountry;
 
-      return serviceOk && countryOk && isActiveStatus(row.status);
+      const cityOk =
+        selectedCity === "all" ||
+        String(row.city || "").toLowerCase() === selectedCity;
+
+      return serviceOk && countryOk && cityOk && isActiveStatus(row.status);
     });
-  }, [liveRows, selectedCountry, selectedService]);
+  }, [liveRows, selectedCity, selectedCountry, selectedService]);
 
   const stats = useMemo(() => {
     const active = filteredRows.length;
@@ -499,6 +591,23 @@ export default function GlobalLiveMonitorScreen() {
       activeCodes.has(String(country.country_code || "").toUpperCase())
     );
   }, [countries, liveRows]);
+
+  const availableCities = useMemo(() => {
+    const names = liveRows
+      .filter((row) => {
+        const serviceOk =
+          selectedService === "all" ||
+          String(row.service_type || "").toLowerCase() === selectedService;
+        const countryOk =
+          selectedCountry === "all" ||
+          String(row.country_code || "").toUpperCase() === selectedCountry;
+        return serviceOk && countryOk;
+      })
+      .map((row) => String(row.city || "").trim())
+      .filter(Boolean);
+
+    return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b));
+  }, [liveRows, selectedCountry, selectedService]);
 
   useEffect(() => {
     if (!autoFollow || selectedRow) return;
@@ -583,6 +692,15 @@ export default function GlobalLiveMonitorScreen() {
           cameraDirectorRef.current.onUserGesture();
         }}
       >
+        {selectedCountry !== "all" ? (
+          <CityBoundaryOverlay
+            countryCode={selectedCountry}
+            city={selectedCity !== "all" ? selectedCity : null}
+            cityNames={selectedCity === "all" ? filteredRows.map((row) => row.city) : []}
+            maxCityBoundaries={10}
+          />
+        ) : null}
+
         {filteredRows.map((row) => {
           const color = serviceColor(row.service_type);
           const route = decodeRouteCoords(row.route_coords);
@@ -738,6 +856,39 @@ export default function GlobalLiveMonitorScreen() {
               >
                 <Text style={[styles.countryText, active && styles.countryTextActive]}>
                   {country.country_name || code}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.countryScroll}
+          contentContainerStyle={styles.filterContent}
+        >
+          <Pressable
+            style={[styles.countryChip, selectedCity === "all" && styles.countryChipActive]}
+            onPress={() => setSelectedCity("all")}
+          >
+            <Text style={[styles.countryText, selectedCity === "all" && styles.countryTextActive]}>
+              All Cities
+            </Text>
+          </Pressable>
+
+          {availableCities.map((city) => {
+            const key = city.toLowerCase();
+            const active = selectedCity === key;
+
+            return (
+              <Pressable
+                key={city}
+                style={[styles.countryChip, active && styles.countryChipActive]}
+                onPress={() => setSelectedCity(key)}
+              >
+                <Text style={[styles.countryText, active && styles.countryTextActive]}>
+                  {city}
                 </Text>
               </Pressable>
             );

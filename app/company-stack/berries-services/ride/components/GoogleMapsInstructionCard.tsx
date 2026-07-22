@@ -1,68 +1,40 @@
 // app/company-stack/berries-services/ride/components/GoogleMapsInstructionCard.tsx
 // Google Maps-style instruction card for top-left corner of map
 
-import React, { useMemo } from "react";
+import React from "react";
 import {
   View,
   Text,
   StyleSheet,
   Dimensions,
-  ViewStyle,
-  TextStyle,
 } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import {
+  BERRIES_SIGN_ICONS,
+  BerriesSignKind,
+} from "../../../../../src/BerriesNavigation";
 
 const { width } = Dimensions.get("window");
+type MaterialIconName = React.ComponentProps<typeof MaterialCommunityIcons>["name"];
 
 export type GoogleMapsInstructionCardProps = {
   visible?: boolean;
-  sign: string; // e.g., "turn_left", "turn_right", "straight"
+  sign: BerriesSignKind;
   distance: string; // e.g., "300 m"
   instruction: string; // e.g., "Turn left onto 5th Avenue"
   roadName: string; // e.g., "5th Avenue", "Highway 101"
   roadShield?: string | null; // e.g., "101" for highway signs
-  laneGuidance?: string[]; // Lane icons
+  laneGuidance?: MaterialIconName[]; // Lane icons
   laneText?: string; // e.g., "Use left lane"
   nextInstruction?: string; // Next turn info
-  nextDistance?: string; // Distance to next turn
+  nextDistance?: string;
+  nextSign?: BerriesSignKind | null; // Distance to next turn
 };
 
-// Material Community Icons mapping for road signs
-const SIGN_ICONS: Record<string, string> = {
-  straight: "arrow-up-bold",
-  turn_left: "arrow-left-bold",
-  turn_right: "arrow-right-bold",
-  slight_left: "arrow-top-left-bold-outline",
-  slight_right: "arrow-top-right-bold-outline",
-  sharp_left: "arrow-left-bold",
-  sharp_right: "arrow-right-bold",
-  u_turn: "arrow-u-left-top",
-  merge_left: "merge",
-  merge_right: "merge",
-  keep_left: "arrow-left-top-bold",
-  keep_right: "arrow-right-top-bold",
-  roundabout: "rotate-360",
-  exit: "exit-run",
-  arrive: "flag-checkered",
-};
-
-const SIGN_BACKGROUNDS: Record<string, string> = {
-  straight: "#3B82F6",      // Blue
-  turn_left: "#3B82F6",
-  turn_right: "#3B82F6",
-  slight_left: "#3B82F6",
-  slight_right: "#3B82F6",
-  sharp_left: "#EF4444",    // Red for sharp turns
-  sharp_right: "#EF4444",
-  u_turn: "#EF4444",
-  merge_left: "#8B5CF6",    // Purple
-  merge_right: "#8B5CF6",
-  keep_left: "#3B82F6",
-  keep_right: "#3B82F6",
-  roundabout: "#F59E0B",    // Amber
-  exit: "#10B981",          // Green
-  arrive: "#10B981",
-};
+function isRecommendedLaneIcon(value?: string | null) {
+  const icon = String(value || "").toLowerCase();
+  return !!icon && icon !== "minus" && icon !== "arrow-up-thin";
+}
 
 export const GoogleMapsInstructionCard: React.FC<GoogleMapsInstructionCardProps> = ({
   visible = true,
@@ -75,22 +47,28 @@ export const GoogleMapsInstructionCard: React.FC<GoogleMapsInstructionCardProps>
   laneText = "Stay in lane",
   nextInstruction,
   nextDistance,
+  nextSign,
 }) => {
   if (!visible) return null;
 
-  const signIcon = SIGN_ICONS[sign] || SIGN_ICONS.straight;
-  const signBgColor = SIGN_BACKGROUNDS[sign] || SIGN_BACKGROUNDS.straight;
+  // Normalize API string formats (e.g., convert "turn-left" or "turn left" to matches)
+  const normalizedSign = sign.toLowerCase().replace(/[-\s]/g, "_") as BerriesSignKind;
+  const signIcon = (BERRIES_SIGN_ICONS[normalizedSign] ||
+    BERRIES_SIGN_ICONS.straight) as MaterialIconName;
+  const normalizedNextSign = nextSign?.toLowerCase().replace(/[-\s]/g, "_") as BerriesSignKind | undefined;
+  const nextSignIcon = normalizedNextSign
+    ? (BERRIES_SIGN_ICONS[normalizedNextSign] as MaterialIconName)
+    : null;
 
   return (
     <View style={styles.container}>
       {/* Main Instruction Card */}
       <View style={styles.card}>
-        {/* Sign Icon - Large and Bold (Google Maps style) */}
-        <View style={[styles.signContainer, { backgroundColor: signBgColor }]}>
+        <View style={styles.signContainer}>
           <MaterialCommunityIcons
             name={signIcon}
-            size={48}
-            color="white"
+            size={34}
+            color="#0f172a"
             style={styles.signIcon}
           />
         </View>
@@ -121,13 +99,20 @@ export const GoogleMapsInstructionCard: React.FC<GoogleMapsInstructionCardProps>
           {laneGuidance.length > 0 ? (
             <View style={styles.laneGuidance}>
               {laneGuidance.map((lane, idx) => (
-                <MaterialCommunityIcons
+                <View
                   key={idx}
-                  name={lane}
-                  size={20}
-                  color={idx === 1 ? "#0066CC" : "#999"}
-                  style={styles.laneIcon}
-                />
+                  style={[
+                    styles.laneIconBox,
+                    isRecommendedLaneIcon(String(lane)) && styles.laneIconBoxActive,
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={lane}
+                    size={17}
+                    color={isRecommendedLaneIcon(String(lane)) ? "#0f172a" : "#94a3b8"}
+                    style={styles.laneIcon}
+                  />
+                </View>
               ))}
             </View>
           ) : null}
@@ -142,8 +127,16 @@ export const GoogleMapsInstructionCard: React.FC<GoogleMapsInstructionCardProps>
       {/* Next Instruction Preview (if available) */}
       {nextInstruction ? (
         <View style={styles.nextInstructionCard}>
-          <Text style={styles.nextDistance}>{nextDistance || ""}</Text>
-          <Text style={styles.nextInstruction}>{nextInstruction}</Text>
+          {nextSignIcon ? (
+            <View style={styles.nextSignBox}>
+              <MaterialCommunityIcons name={nextSignIcon} size={22} color="#0f172a" />
+            </View>
+          ) : null}
+          <View style={styles.nextTextBox}>
+            <Text style={styles.nextLabel}>THEN</Text>
+            <Text style={styles.nextDistance}>{nextDistance || ""}</Text>
+            <Text style={styles.nextInstruction}>{nextInstruction}</Text>
+          </View>
         </View>
       ) : null}
     </View>
@@ -162,9 +155,11 @@ const styles = StyleSheet.create({
 
   card: {
     flexDirection: "row",
-    backgroundColor: "white",
-    borderRadius: 12,
+    backgroundColor: "rgba(15,23,42,0.82)",
+    borderRadius: 18,
     overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.24)",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.25,
@@ -172,13 +167,18 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
 
-  // Sign Icon - Bold colored background
   signContainer: {
-    width: 80,
-    height: 80,
+    width: 58,
+    height: 58,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.35)",
+    backgroundColor: "#ffffff",
     justifyContent: "center",
     alignItems: "center",
-    padding: 4,
+    padding: 6,
+    marginLeft: 10,
+    marginVertical: 10,
   },
 
   signIcon: {
@@ -194,15 +194,15 @@ const styles = StyleSheet.create({
 
   distance: {
     fontSize: 13,
-    fontWeight: "600",
-    color: "#666",
+    fontWeight: "900",
+    color: "#ffffff",
     marginBottom: 2,
   },
 
   instruction: {
     fontSize: 15,
     fontWeight: "700",
-    color: "#000",
+    color: "#e2e8f0",
     marginBottom: 4,
     lineHeight: 20,
   },
@@ -232,7 +232,7 @@ const styles = StyleSheet.create({
   roadName: {
     fontSize: 13,
     fontWeight: "500",
-    color: "#333",
+    color: "#ffffff",
     flex: 1,
   },
 
@@ -243,18 +243,34 @@ const styles = StyleSheet.create({
     gap: 4,
   },
 
-  laneIcon: {
-    marginRight: 2,
+  laneIconBox: {
+    width: 28,
+    height: 24,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.06)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.22)",
+    alignItems: "center",
+    justifyContent: "center",
   },
+
+  laneIconBoxActive: {
+    backgroundColor: "#ffffff",
+    borderColor: "#ffffff",
+  },
+
+  laneIcon: {},
 
   laneText: {
     fontSize: 12,
-    color: "#666",
+    color: "#cbd5e1",
     fontWeight: "500",
   },
 
   // Next Instruction Preview
   nextInstructionCard: {
+    flexDirection: "row",
+    alignItems: "center",
     backgroundColor: "#f9f9f9",
     borderLeftWidth: 3,
     borderLeftColor: "#0066CC",
@@ -263,6 +279,10 @@ const styles = StyleSheet.create({
     marginTop: 4,
     borderRadius: 8,
   },
+
+  nextSignBox: { width: 38, height: 38, borderRadius: 10, backgroundColor: "#ffffff", alignItems: "center", justifyContent: "center", marginRight: 9 },
+  nextTextBox: { flex: 1 },
+  nextLabel: { fontSize: 9, fontWeight: "900", color: "#64748b", letterSpacing: 0.8 },
 
   nextDistance: {
     fontSize: 11,

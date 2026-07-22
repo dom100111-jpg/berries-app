@@ -1,0 +1,21 @@
+Berries Chat repair patch files
+
+eas.json
+app/chat/[conversationId].tsx
+app/company-stack/chat/[conversationId].tsx
+src/BerriesChat/ConversationScreen.tsx
+src/BerriesChat/ChatEngine.ts
+src/BerriesChat/ChatTypes.ts
+src/BerriesChat/ChatUtils.ts
+src/BerriesChat/ChatCallProvider.tsx
+src/BerriesChat/ChatCallEngine.ts
+src/BerriesChat/ChatHomeScreen.tsx
+src/BerriesChat/ChatIncomingCallScreen.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ChatCallsScreen.tsx
+supabase/migrations/20260729000100_berries_chat_complete_repair.sql
+supabase/functions/chat-message-notify/deno.json
+supabase/functions/chat-message-notify/index.ts
+INSTALL_CHAT_REPAIR.md
+CHAT_REPAIR_TEST_CHECKLIST.md
+CHAT_REPAIR_FILE_MANIFEST.txt

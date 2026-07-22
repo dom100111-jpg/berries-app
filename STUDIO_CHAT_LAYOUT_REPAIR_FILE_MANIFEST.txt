@@ -1,0 +1,22 @@
+# Berries Studio + Chat Layout Repair — File Manifest
+
+- `INSTALL_STUDIO_CHAT_LAYOUT_REPAIR.md`
+- `STUDIO_CHAT_LAYOUT_REPAIR_TEST_CHECKLIST.md`
+- `app/(tabs)/_layout.tsx`
+- `app/(tabs)/create.tsx`
+- `app/(tabs)/discover.tsx`
+- `app/(tabs)/home.tsx`
+- `app/(tabs)/profile.tsx`
+- `app/(tabs)/settings.tsx`
+- `src/BerriesChat/ChatHomeScreen.tsx`
+- `src/BerriesChat/StreamCreatePostScreen.tsx`
+- `src/BerriesChat/StreamPostCard.tsx`
+- `src/BerriesChat/StreamScreen.tsx`
+- `src/BerriesChat/StudioEditorScreen.tsx`
+- `src/BerriesChat/StudioEngine.ts`
+- `src/BerriesChat/StudioHomeScreen.tsx`
+- `src/BerriesChat/StudioTemplateCatalog.ts`
+- `src/BerriesChat/StudioTemplatesScreen.tsx`
+- `src/BerriesChat/StudioTypes.ts`
+
+Total files: 19

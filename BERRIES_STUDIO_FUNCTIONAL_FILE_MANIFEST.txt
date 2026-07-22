@@ -1,0 +1,16 @@
+Berries Studio functional upgrade — modified/new files only
+
+app/chat/studio-templates.tsx
+app/chat/stream-post/[postId].tsx
+src/BerriesChat/StudioTypes.ts
+src/BerriesChat/StudioTemplateCatalog.ts
+src/BerriesChat/StudioEngine.ts
+src/BerriesChat/StudioTemplatesScreen.tsx
+src/BerriesChat/StudioHomeScreen.tsx
+src/BerriesChat/StudioEditorScreen.tsx
+src/BerriesChat/StreamPostDetailScreen.tsx
+src/BerriesChat/StreamPostCard.tsx
+src/BerriesChat/StreamCreatePostScreen.tsx
+INSTALL_BERRIES_STUDIO_FUNCTIONAL_UPGRADE.md
+BERRIES_STUDIO_FUNCTIONAL_TEST_CHECKLIST.md
+BERRIES_STUDIO_FUNCTIONAL_FILE_MANIFEST.txt

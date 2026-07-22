@@ -22,6 +22,7 @@ import { decode } from "base64-arraybuffer";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import ProviderServiceLocationPicker from "../../../../../src/components/berries-services/ProviderServiceLocationPicker";
 
 const BUCKET = "transport-verifications";
 const BLUE = "#0f67ff";
@@ -166,7 +167,9 @@ export default function RideProviderRegister() {
 
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
-  const [serviceArea, setServiceArea] = useState("");
+  const [providerCity, setProviderCity] = useState("");
+  const [providerCountry, setProviderCountry] = useState("");
+  const [providerCountryName, setProviderCountryName] = useState("");
 
   const [make, setMake] = useState("");
   const [model, setModel] = useState("");
@@ -201,8 +204,8 @@ export default function RideProviderRegister() {
         return;
       }
 
-      if (!serviceArea.trim()) {
-        Alert.alert("Service area needed", "Please enter where you can work.");
+      if (!providerCountry.trim() || !providerCity.trim()) {
+        Alert.alert("Service location needed", "Choose the country and city where you want to drive.");
         return;
       }
 
@@ -283,7 +286,9 @@ export default function RideProviderRegister() {
             profile_name: fullName.trim(),
             phone: phone.trim(),
             email: user.email || null,
-            service_area: serviceArea.trim(),
+            service_area: providerCity.trim(),
+            city: providerCity.trim(),
+            country_code: providerCountry.trim(),
             is_available: false,
             verification_status: "pending",
             can_receive_jobs: false,
@@ -296,6 +301,24 @@ export default function RideProviderRegister() {
         .single();
 
       if (profileError) throw profileError;
+
+      const { error: registrationError } = await supabase.from("berries_provider_registrations").upsert(
+        {
+          user_id: user.id,
+          service_type: "ride",
+          full_name: fullName.trim(),
+          phone: phone.trim(),
+          email: user.email || null,
+          service_area: providerCity.trim(),
+          city: providerCity.trim(),
+          country_code: providerCountry.trim(),
+          service_radius_km: null,
+          verification_status: "pending",
+        },
+        { onConflict: "user_id,service_type" },
+      );
+
+      if (registrationError) throw registrationError;
 
       const parsedSeats = Number(seats || "0");
 
@@ -371,7 +394,16 @@ export default function RideProviderRegister() {
 
           <Input label="Full name" value={fullName} onChangeText={setFullName} placeholder="Name on documents" />
           <Input label="Phone number" value={phone} onChangeText={setPhone} placeholder="Driver phone" keyboardType="phone-pad" />
-          <Input label="Service area" value={serviceArea} onChangeText={setServiceArea} placeholder="City, town or area" />
+          <ProviderServiceLocationPicker
+            countryCode={providerCountry}
+            countryName={providerCountryName}
+            city={providerCity}
+            onCountryChange={(country) => {
+              setProviderCountry(country.code);
+              setProviderCountryName(country.name);
+            }}
+            onCityChange={setProviderCity}
+          />
 
           <Text style={styles.sectionTitle}>Driver Verification</Text>
 

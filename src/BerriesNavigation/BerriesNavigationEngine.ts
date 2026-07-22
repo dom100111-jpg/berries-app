@@ -74,6 +74,7 @@ export type BerriesEngineUpdateResult = {
   motion: BerriesMotionOutput;
   anchor: BerriesCarAnchorOutput;
   camera: BerriesCameraControlOutput;
+  rerouteJustHappened?: boolean;
 };
 
 export class BerriesNavigationEngine {

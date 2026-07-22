@@ -1,0 +1,45 @@
+BERRIES STUDIO MODULE 3 — PATCH FILE MANIFEST
+
+MODIFIED FILES
+app.json
+src/BerriesChat/StudioEngine.ts
+src/BerriesChat/StudioTypes.ts
+src/BerriesChat/StudioVideoEditorScreen.tsx
+src/BerriesChat/StudioVideoTimeline.ts
+src/BerriesChat/StudioVideoTimelinePlayer.tsx
+
+NEW SOURCE FILES
+src/BerriesChat/StudioAudioEngine.ts
+src/BerriesChat/StudioAudioLibrary.ts
+src/BerriesChat/StudioAudioMixer.tsx
+src/BerriesChat/StudioAudioPanel.tsx
+src/BerriesChat/StudioCaptionsPanel.tsx
+
+NEW BUILT-IN AUDIO ASSETS
+assets/studio-audio/music-bright.wav
+assets/studio-audio/music-calm.wav
+assets/studio-audio/music-pulse.wav
+assets/studio-audio/sfx-chime.wav
+assets/studio-audio/sfx-click.wav
+assets/studio-audio/sfx-pop.wav
+assets/studio-audio/sfx-success.wav
+assets/studio-audio/sfx-whoosh.wav
+
+NEW SUPABASE FILES
+supabase/functions/studio-audio-ai/deno.json
+supabase/functions/studio-audio-ai/index.ts
+supabase/migrations/20260801000100_berries_studio_module3_audio_captions.sql
+
+INSTALLATION / PACKAGE DOCUMENTS
+INSTALL_STUDIO_MODULE3_AUDIO_CAPTIONS.md
+STUDIO_MODULE3_PACKAGES.md
+STUDIO_MODULE3_FILE_MANIFEST.txt
+
+EXPLICITLY NOT INCLUDED
+node_modules
+.expo
+build output
+complete project files
+Private Teacher files
+existing Chat conversation files
+unrelated services or navigation files

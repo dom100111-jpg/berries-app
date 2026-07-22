@@ -1,0 +1,26 @@
+BERRIES CHAT SPRINT 2 — FILE MANIFEST
+
+NEW FILES
+app/chat-contact.tsx
+src/BerriesChat/ContactDiscoveryEngine.ts
+src/BerriesChat/ContactDiscoveryTypes.ts
+src/BerriesChat/ContactInviteScreen.tsx
+src/BerriesChat/ContactsScreen.tsx
+supabase/migrations/20260725000100_berries_chat_sprint2_contact_discovery.sql
+INSTALL_CHAT_SPRINT2.md
+CHAT_SPRINT2_FILE_MANIFEST.txt
+CHAT_SPRINT2_TEST_CHECKLIST.md
+
+MODIFIED FILES
+app/contacts.tsx
+app/company-stack/chat/new.tsx
+src/BerriesChat/ChatHomeScreen.tsx
+app.json
+package.json
+package-lock.json
+
+NOT MODIFIED
+src/components/ConversationHelper.tsx
+app/company-stack/chat/[conversationId].tsx
+Private Teacher / BerriesClassroom files
+Existing media upload/storage implementation

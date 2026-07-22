@@ -1,0 +1,21 @@
+MODIFIED
+src/components/ConversationHelper.tsx
+src/BerriesChat/ConversationScreen.tsx
+src/BerriesChat/ChatEngine.ts
+src/BerriesChat/ChatPreferencesEngine.ts
+src/BerriesChat/ChatSettingsScreen.tsx
+src/BerriesChat/ChatIncomingCallScreen.tsx
+src/BerriesChat/ChatCallScreen.tsx
+
+NEW
+src/BerriesChat/ChatContactProfileScreen.tsx
+app/chat/contact/[userId].tsx
+supabase/migrations/20260809000100_berries_chat_engine_lock.sql
+assets/sounds/berries-connected.wav
+assets/sounds/berries-call-ended.wav
+assets/sounds/berries-unavailable.wav
+
+UNCHANGED/LOCKED
+src/BerriesChat/ChatCallRoom.tsx video camera implementation
+src/BerriesChat/ChatCallAudioRoute.ts voice media route
+Stream, Studio, Private Teacher, Classroom and Services

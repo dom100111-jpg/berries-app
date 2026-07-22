@@ -16,6 +16,7 @@ export type RideStatus =
   | "driver_to_pickup"
   | "arrived"
   | "picked_up"
+  | "driver_to_dropoff"
   | "in_progress"
   | "completed"
   | "cancelled";
@@ -63,7 +64,6 @@ export type RideTrip = {
 };
 
 export type RideState = {
-  // --- State ---
   status: RideStatus;
   currentTrip: RideTrip | null;
   incomingRequests: RideRequest[];
@@ -71,15 +71,11 @@ export type RideState = {
   isOnline: boolean;
   isNavigating: boolean;
   lastStatusUpdate: string | null;
-
-  // --- History for rollback ---
   previousState: {
     status: RideStatus;
     currentTrip: RideTrip | null;
     timestamp: string;
   } | null;
-
-  // --- Actions ---
   setStatus: (status: RideStatus, note?: string) => void;
   setTrip: (trip: RideTrip) => void;
   updateTripStatus: (tripId: string, status: RideStatus, note?: string) => void;
@@ -92,9 +88,8 @@ export type RideState = {
   setNavigating: (isNavigating: boolean) => void;
   rollback: () => void;
   reset: () => void;
+  clearFinishedTrip: () => void;
 };
-
-// --- STATUS TRANSITION RULES ---
 
 const ALLOWED_TRANSITIONS: Record<RideStatus, RideStatus[]> = {
   idle: ["searching", "accepted"],
@@ -102,25 +97,21 @@ const ALLOWED_TRANSITIONS: Record<RideStatus, RideStatus[]> = {
   accepted: ["driver_to_pickup", "cancelled"],
   driver_to_pickup: ["arrived", "cancelled"],
   arrived: ["picked_up", "cancelled"],
-  picked_up: ["in_progress", "completed", "cancelled"],
+  picked_up: ["driver_to_dropoff", "in_progress", "completed", "cancelled"],
+  driver_to_dropoff: ["completed", "cancelled"],
   in_progress: ["completed", "cancelled"],
   completed: [],
   cancelled: [],
 };
-
-// --- VALIDATION ---
 
 function isValidTransition(from: RideStatus, to: RideStatus): boolean {
   const allowed = ALLOWED_TRANSITIONS[from] || [];
   return allowed.includes(to);
 }
 
-// --- STORE ---
-
 export const useRideStore = create<RideState>()(
   persist(
     (set, get) => ({
-      // --- Initial State ---
       status: "idle",
       currentTrip: null,
       incomingRequests: [],
@@ -130,19 +121,15 @@ export const useRideStore = create<RideState>()(
       lastStatusUpdate: null,
       previousState: null,
 
-      // --- Actions ---
-
       setStatus: (status: RideStatus, note?: string) => {
         const current = get();
         const from = current.status;
 
-        // Validate transition
         if (!isValidTransition(from, status)) {
-          console.warn(`Invalid state transition: ${from} → ${status}`);
+          console.warn(`Invalid state transition: ${from} -> ${status}`);
           return;
         }
 
-        // Save previous state for rollback
         const previousState = {
           status: current.status,
           currentTrip: current.currentTrip ? { ...current.currentTrip } : null,
@@ -150,7 +137,6 @@ export const useRideStore = create<RideState>()(
         };
 
         set((state: RideState) => {
-          // Update trip status history if we have an active trip
           let updatedTrip = state.currentTrip;
           if (updatedTrip) {
             updatedTrip = {
@@ -166,7 +152,6 @@ export const useRideStore = create<RideState>()(
               ],
             };
 
-            // Special handling for terminal states
             if (status === "completed") {
               updatedTrip.completedAt = new Date().toISOString();
             }
@@ -189,11 +174,11 @@ export const useRideStore = create<RideState>()(
       },
 
       setTrip: (trip: RideTrip) => {
-        set((state) => ({
+        set({
           currentTrip: trip,
           status: trip.status,
           lastStatusUpdate: new Date().toISOString(),
-        }));
+        });
       },
 
       updateTripStatus: (tripId: string, status: RideStatus, note?: string) => {
@@ -208,7 +193,6 @@ export const useRideStore = create<RideState>()(
       updateTripLocation: (tripId: string, location: BerriesLatLng, heading: number) => {
         set((state) => {
           if (state.currentTrip?.id !== tripId) return state;
-
           return {
             currentTrip: {
               ...state.currentTrip,
@@ -221,7 +205,6 @@ export const useRideStore = create<RideState>()(
 
       addIncomingRequest: (request: RideRequest) => {
         set((state) => {
-          // Avoid duplicates
           if (state.incomingRequests.some((r) => r.id === request.id)) {
             return state;
           }
@@ -280,19 +263,28 @@ export const useRideStore = create<RideState>()(
           previousState: null,
         });
       },
+
+      clearFinishedTrip: () => {
+        set({
+          status: "idle",
+          currentTrip: null,
+          activeRequestId: null,
+          isNavigating: false,
+          lastStatusUpdate: null,
+          previousState: null,
+          incomingRequests: [],
+        });
+      },
     }),
     {
       name: "berries-ride-store",
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({
-        // Only persist these fields
         status: state.status,
         currentTrip: state.currentTrip,
         isOnline: state.isOnline,
         isNavigating: state.isNavigating,
         lastStatusUpdate: state.lastStatusUpdate,
-        // Don't persist incomingRequests (they expire)
-        // Don't persist previousState (it's transient)
       }),
     }
   )

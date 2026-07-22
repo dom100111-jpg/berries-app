@@ -1,4 +1,5 @@
 import { router } from "expo-router";
+import { safeChatBack } from "../../../src/BerriesChat/ChatNavigation";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -154,7 +155,7 @@ export default function NewChatScreen() {
       const existingConversationId = await findExistingConversation(otherUserId);
 
       if (existingConversationId) {
-        router.push(`/company-stack/chat/${existingConversationId}`);
+        router.push(`/chat/${existingConversationId}`);
         return;
       }
 
@@ -186,7 +187,7 @@ export default function NewChatScreen() {
 
       if (memberError) throw memberError;
 
-      router.push(`/company-stack/chat/${conversationId}`);
+      router.push(`/chat/${conversationId}`);
     } catch (error: any) {
       console.log("START CHAT ERROR", error);
       Alert.alert("Start chat failed", error?.message || "Could not start chat.");
@@ -238,7 +239,7 @@ export default function NewChatScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Pressable onPress={() => safeChatBack("/(tabs)/chat")} style={styles.backButton}>
           <Text style={styles.backText}>‹</Text>
         </Pressable>
 

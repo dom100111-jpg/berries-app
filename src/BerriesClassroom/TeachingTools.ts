@@ -1,0 +1,50 @@
+import type { TeachingToolKind } from "./ClassroomTypes";
+
+export type TeachingToolCategory = "essentials" | "math" | "literacy" | "science" | "geography" | "health" | "music" | "early" | "games" | "technology";
+
+export const TEACHING_TOOL_CATEGORIES: { key: TeachingToolCategory | "all"; title: string }[] = [
+  { key: "all", title: "All" }, { key: "essentials", title: "Essentials" }, { key: "math", title: "Math" },
+  { key: "literacy", title: "Literacy" }, { key: "science", title: "Science" }, { key: "geography", title: "Geography" },
+  { key: "health", title: "Health" }, { key: "music", title: "Music" }, { key: "early", title: "Early learning" },
+  { key: "games", title: "Games" }, { key: "technology", title: "Technology" },
+];
+
+export const TEACHING_TOOLS: { key: TeachingToolKind; title: string; icon: string; color: string; category: TeachingToolCategory }[] = [
+  { key: "ruler", title: "Ruler", icon: "ruler", color: "#f59e0b", category: "essentials" },
+  { key: "protractor", title: "Protractor", icon: "angle-acute", color: "#8b5cf6", category: "math" },
+  { key: "compass", title: "Drawing compass", icon: "math-compass", color: "#0ea5e9", category: "math" },
+  { key: "calculator", title: "Calculator", icon: "calculator-variant-outline", color: "#10b981", category: "math" },
+  { key: "number_line", title: "Number line", icon: "ray-start-arrow", color: "#ef4444", category: "math" },
+  { key: "coordinate_plane", title: "Coordinate plane", icon: "chart-scatter-plot", color: "#2563eb", category: "math" },
+  { key: "graph", title: "Graph", icon: "chart-line", color: "#0284c7", category: "math" },
+  { key: "fraction_bar", title: "Fraction bars", icon: "view-sequential-outline", color: "#7c3aed", category: "math" },
+  { key: "money", title: "Money", icon: "cash-multiple", color: "#059669", category: "math" },
+  { key: "clock", title: "Teaching clock", icon: "clock-outline", color: "#ea580c", category: "early" },
+  { key: "timer", title: "Timer", icon: "timer-outline", color: "#f97316", category: "essentials" },
+  { key: "alphabet_cards", title: "Alphabet cards", icon: "alphabetical-variant", color: "#db2777", category: "literacy" },
+  { key: "sight_words", title: "Sight words", icon: "format-letter-case", color: "#9333ea", category: "literacy" },
+  { key: "flash_cards", title: "Flash cards", icon: "cards-outline", color: "#4f46e5", category: "literacy" },
+  { key: "number_cards", title: "Number cards", icon: "numeric", color: "#2563eb", category: "early" },
+  { key: "shape_cards", title: "Shape cards", icon: "shape-outline", color: "#ec4899", category: "early" },
+  { key: "periodic_table", title: "Periodic table", icon: "table-large", color: "#0891b2", category: "science" },
+  { key: "molecule", title: "Molecule", icon: "molecule", color: "#0d9488", category: "science" },
+  { key: "circuit", title: "Circuit", icon: "electric-switch", color: "#ca8a04", category: "science" },
+  { key: "force_vector", title: "Force vector", icon: "vector-line", color: "#dc2626", category: "science" },
+  { key: "solar_system", title: "Solar system", icon: "orbit", color: "#4338ca", category: "science" },
+  { key: "microscope", title: "Microscope", icon: "microscope", color: "#0f766e", category: "science" },
+  { key: "lab_equipment", title: "Lab equipment", icon: "flask-outline", color: "#0369a1", category: "science" },
+  { key: "world_map", title: "World map", icon: "map-outline", color: "#0284c7", category: "geography" },
+  { key: "compass_rose", title: "Compass rose", icon: "compass-rose", color: "#0f766e", category: "geography" },
+  { key: "weather", title: "Weather", icon: "weather-partly-cloudy", color: "#0ea5e9", category: "geography" },
+  { key: "traffic_sign", title: "Traffic sign", icon: "sign-direction", color: "#dc2626", category: "geography" },
+  { key: "timeline", title: "Timeline", icon: "timeline-outline", color: "#7c3aed", category: "geography" },
+  { key: "anatomy", title: "Human anatomy", icon: "human-male", color: "#e11d48", category: "health" },
+  { key: "skeleton", title: "Skeleton", icon: "bone", color: "#64748b", category: "health" },
+  { key: "music_staff", title: "Music staff", icon: "music-clef-treble", color: "#7c3aed", category: "music" },
+  { key: "musical_notes", title: "Musical notes", icon: "music-note-eighth", color: "#9333ea", category: "music" },
+  { key: "dice", title: "Dice", icon: "dice-5-outline", color: "#6366f1", category: "games" },
+  { key: "spinner", title: "Spinner", icon: "chart-donut", color: "#ec4899", category: "games" },
+  { key: "chess", title: "Chess", icon: "chess-queen", color: "#334155", category: "games" },
+  { key: "dominoes", title: "Dominoes", icon: "domino-mask", color: "#475569", category: "games" },
+  { key: "coding_blocks", title: "Coding blocks", icon: "puzzle-outline", color: "#2563eb", category: "technology" },
+];

@@ -43,6 +43,7 @@ const BORDER = "#e2e8f0";
 
 type RequestRow = {
   id: string;
+  registration_id?: string | null;
   service_type?: string | null;
   provider_id?: string | null;
   driver_id?: string | null;
@@ -59,6 +60,13 @@ type RequestRow = {
   total_amount?: number | null;
   fare?: number | null;
   price?: number | null;
+  agreed_price?: number | null;
+  amount_due?: number | null;
+  deposit_amount?: number | null;
+  deposit_percent?: number | null;
+  payment_method?: string | null;
+  payment_timing?: string | null;
+  payment_status?: string | null;
   estimated_fare?: number | null;
   estimated_currency?: string | null;
   currency?: string | null;
@@ -68,6 +76,7 @@ type RequestRow = {
 
 type ProviderRow = {
   id: string;
+  user_id?: string | null;
   full_name?: string | null;
   display_name?: string | null;
   name?: string | null;
@@ -76,6 +85,7 @@ type ProviderRow = {
   profile_image_url?: string | null;
   photo_url?: string | null;
   service_area?: string | null;
+  city?: string | null;
   country_code?: string | null;
 };
 
@@ -132,8 +142,7 @@ function requestTableForService(service?: string | null) {
     return "berries_ride_requests";
   }
 
-  // Future global service requests table.
-  return "berries_service_requests";
+  return "berries_provider_jobs";
 }
 
 function providerTableForService(service?: string | null) {
@@ -143,14 +152,28 @@ function providerTableForService(service?: string | null) {
     return "transport_provider_profiles";
   }
 
-  // Future global provider table.
-  return "berries_service_providers";
+  return "berries_provider_registrations";
 }
 
 function amountText(value?: number | null, currency?: string | null) {
   if (!value) return "No amount";
   const amount = Math.round(Number(value || 0)).toLocaleString();
   return currency ? `${currency} ${amount}` : amount;
+}
+
+function paymentMethodText(value?: string | null) {
+  const safe = String(value || "cash").toLowerCase();
+  if (safe === "bank_transfer") return "Bank Transfer";
+  if (safe === "mobile_money") return "Mobile Money";
+  return clean(safe);
+}
+
+function paymentTimingText(value?: string | null) {
+  const safe = String(value || "pay_after").toLowerCase();
+  if (safe === "pay_after") return "Pay After Work";
+  if (safe === "pay_in_advance") return "Pay Before Work";
+  if (safe === "deposit") return "Deposit + Balance";
+  return clean(safe);
 }
 
 export default function BerriesServiceCompleteScreen() {
@@ -169,7 +192,7 @@ export default function BerriesServiceCompleteScreen() {
   const paramProviderId = params.providerId ? String(params.providerId) : "";
   const paramCustomerId = params.customerId ? String(params.customerId) : "";
   const paramFare = params.fare ? Number(params.fare) : null;
-  const paramCurrency = params.currency ? String(params.currency) : ""; 
+  const paramCurrency = params.currency ? String(params.currency) : "";
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -186,14 +209,16 @@ export default function BerriesServiceCompleteScreen() {
   const [quality, setQuality] = useState(5);
   const [recommended, setRecommended] = useState(true);
   const [reviewText, setReviewText] = useState("");
+  const [publishExperience, setPublishExperience] = useState(false);
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
 
   const serviceType = useMemo(() => {
     return String(request?.service_type || paramServiceType || "service").toLowerCase();
   }, [paramServiceType, request?.service_type]);
 
   const providerId = useMemo(() => {
-    return String(request?.accepted_provider_id || request?.provider_id || request?.driver_id || paramProviderId || "");
-  }, [paramProviderId, request?.accepted_provider_id, request?.driver_id, request?.provider_id]);
+    return String(request?.accepted_provider_id || request?.provider_id || request?.driver_id || request?.registration_id || paramProviderId || "");
+  }, [paramProviderId, request?.accepted_provider_id, request?.driver_id, request?.provider_id, request?.registration_id]);
 
   const serviceName = useMemo(() => clean(serviceType), [serviceType]);
 
@@ -202,11 +227,13 @@ export default function BerriesServiceCompleteScreen() {
       request?.total_amount ||
       request?.fare ||
       request?.price ||
+      request?.amount_due ||
+      request?.agreed_price ||
       request?.estimated_fare ||
       paramFare ||
       null
     );
-  }, [paramFare, request?.estimated_fare, request?.fare, request?.price, request?.total_amount]);
+  }, [paramFare, request?.agreed_price, request?.amount_due, request?.estimated_fare, request?.fare, request?.price, request?.total_amount]);
 
   const serviceCurrency = useMemo(() => {
     return request?.currency || request?.estimated_currency || paramCurrency || "";
@@ -246,7 +273,7 @@ export default function BerriesServiceCompleteScreen() {
           .eq("id", requestId)
           .maybeSingle();
 
-        if (error && table !== "berries_service_requests") throw error;
+        if (error) throw error;
 
         loadedRequest = (data || null) as RequestRow | null;
 
@@ -264,6 +291,7 @@ export default function BerriesServiceCompleteScreen() {
         }
 
         setRequest(loadedRequest);
+        setPaymentConfirmed(String(loadedRequest?.payment_status || "").toLowerCase().includes("paid"));
       }
 
       const safeProviderId =
@@ -357,7 +385,7 @@ export default function BerriesServiceCompleteScreen() {
         review_text: reviewText.trim() || null,
 
         country_code: request?.country_code || provider?.country_code || null,
-        city: request?.city || provider?.service_area || null,
+        city: request?.city || provider?.city || provider?.service_area || null,
       };
 
       const { error } = await supabase
@@ -367,6 +395,68 @@ export default function BerriesServiceCompleteScreen() {
         });
 
       if (error) throw error;
+
+      let postId: string | null = null;
+      if (publishExperience) {
+        const posterName =
+          user.user_metadata?.full_name ||
+          user.user_metadata?.display_name ||
+          user.email?.split("@")[0] ||
+          "Berries customer";
+        const posterAvatar =
+          user.user_metadata?.avatar_url ||
+          user.user_metadata?.picture ||
+          null;
+        const caption = reviewText.trim()
+          ? reviewText.trim()
+          : `I rated ${providerName} ${overall} star${overall === 1 ? "" : "s"} for this ${serviceName.toLowerCase()} service.`;
+
+        const { data: post, error: postError } = await supabase
+          .from("berries_service_feed_posts")
+          .insert({
+            provider_id: providerId,
+            user_id: user.id,
+            service_type: serviceType,
+            country_code: request?.country_code || provider?.country_code || null,
+            city: request?.city || provider?.city || provider?.service_area || null,
+            poster_name: posterName,
+            poster_avatar_url: posterAvatar,
+            title: `${serviceName} experience with ${providerName}`,
+            caption,
+            caption_position: "footer",
+            media_type: "text",
+            media_mime_type: null,
+            media_url: null,
+            thumbnail_url: null,
+            storage_path: null,
+            active: true,
+          })
+          .select("id")
+          .single();
+
+        if (postError) throw postError;
+        postId = post?.id || null;
+
+        if (postId) {
+          await supabase
+            .from("berries_service_reviews")
+            .update({ experience_post_id: postId })
+            .eq("request_id", requestId)
+            .eq("customer_id", user.id);
+        }
+      }
+
+      await supabase
+        .from("berries_provider_jobs")
+        .update({
+          completion_review_status: "reviewed",
+          customer_reviewed_at: new Date().toISOString(),
+          payment_status: paymentConfirmed ? "paid_confirmed_by_customer" : request?.payment_status || "pending",
+          customer_payment_confirmed_at: paymentConfirmed ? new Date().toISOString() : null,
+          review_post_id: postId,
+        })
+        .eq("id", requestId)
+        .eq("customer_id", user.id);
 
       await safeInsertAuditLog({
         action_type: "service_review_submitted",
@@ -379,7 +469,7 @@ export default function BerriesServiceCompleteScreen() {
 
       setAlreadyReviewed(true);
 
-      Alert.alert("Thank you", "Your review has been saved.", [
+      Alert.alert("Thank you", publishExperience ? "Your review was saved and your experience was posted." : "Your review has been saved.", [
         {
           text: "OK",
           onPress: () => {
@@ -400,15 +490,20 @@ export default function BerriesServiceCompleteScreen() {
     communication,
     overall,
     params.returnTo,
+    paymentConfirmed,
     professionalism,
     provider?.country_code,
+    provider?.city,
     provider?.service_area,
     providerId,
+    providerName,
+    publishExperience,
     punctuality,
     quality,
     recommended,
     request?.city,
     request?.country_code,
+    request?.payment_status,
     requestId,
     reviewText,
     serviceName,
@@ -500,13 +595,34 @@ export default function BerriesServiceCompleteScreen() {
             <View style={styles.tripBox}>
               <Info label="Request" value={shortId(requestId)} />
               <Info label="Country" value={request?.country_code || provider?.country_code || "Unknown"} />
-              <Info label="City" value={request?.city || provider?.service_area || "Unknown"} />
+              <Info label="City" value={request?.city || provider?.city || provider?.service_area || "Unknown"} />
               <Info
                 label="Amount"
                 value={amountText(serviceAmount, serviceCurrency)}
               />
+              <Info label="Payment" value={paymentTimingText(request?.payment_timing)} />
+              <Info label="Method" value={paymentMethodText(request?.payment_method)} />
+              <Info label="Payment Status" value={clean(request?.payment_status || "pending")} />
+              {request?.deposit_amount ? (
+                <Info label="Deposit" value={amountText(request.deposit_amount, serviceCurrency)} />
+              ) : null}
             </View>
           </View>
+
+          <Pressable
+            style={[styles.paymentConfirmBox, paymentConfirmed && styles.paymentConfirmBoxActive]}
+            onPress={() => setPaymentConfirmed((value) => !value)}
+          >
+            <View style={[styles.publishCheck, paymentConfirmed && styles.publishCheckActive]}>
+              {paymentConfirmed ? <Icon name="check" size={15} color="#ffffff" /> : null}
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.paymentConfirmTitle}>Payment completed or agreed with provider</Text>
+              <Text style={styles.paymentConfirmText}>
+                {paymentTimingText(request?.payment_timing)} · {paymentMethodText(request?.payment_method)} · {clean(request?.payment_status || "pending")}
+              </Text>
+            </View>
+          </Pressable>
 
           {alreadyReviewed ? (
             <View style={styles.alreadyBox}>
@@ -565,6 +681,19 @@ export default function BerriesServiceCompleteScreen() {
                 multiline
                 style={styles.reviewInput}
               />
+
+              <Pressable
+                style={[styles.publishBox, publishExperience && styles.publishBoxActive]}
+                onPress={() => setPublishExperience((value) => !value)}
+              >
+                <View style={[styles.publishCheck, publishExperience && styles.publishCheckActive]}>
+                  {publishExperience ? <Icon name="check" size={15} color="#ffffff" /> : null}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.publishTitle}>Post my experience to Berries Services feed</Text>
+                  <Text style={styles.publishText}>Your post will tag this provider profile and help their Berries rewards.</Text>
+                </View>
+              </Pressable>
 
               <View style={styles.actions}>
                 <Pressable style={styles.skipBtn} onPress={skipReview} disabled={saving}>
@@ -742,6 +871,20 @@ const styles = StyleSheet.create({
   },
   infoLabel: { color: MUTED, fontSize: 8, fontWeight: "900" },
   infoValue: { color: DARK, fontSize: 10, fontWeight: "900", marginTop: 2 },
+  paymentConfirmBox: {
+    marginTop: 12,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: CARD,
+    padding: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  paymentConfirmBoxActive: { borderColor: GREEN, backgroundColor: "#f0fdf4" },
+  paymentConfirmTitle: { color: DARK, fontSize: 12, fontWeight: "900" },
+  paymentConfirmText: { color: MUTED, fontSize: 10, lineHeight: 14, fontWeight: "700", marginTop: 2 },
   alreadyBox: {
     backgroundColor: CARD,
     borderWidth: 1,
@@ -829,6 +972,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "800",
   },
+  publishBox: {
+    marginTop: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: BG,
+    padding: 11,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  publishBoxActive: { borderColor: BLUE, backgroundColor: "#eff6ff" },
+  publishCheck: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
+    backgroundColor: CARD,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  publishCheckActive: { borderColor: BLUE, backgroundColor: BLUE },
+  publishTitle: { color: DARK, fontSize: 12, fontWeight: "900" },
+  publishText: { color: MUTED, fontSize: 10, lineHeight: 14, fontWeight: "700", marginTop: 2 },
   actions: { flexDirection: "row", gap: 8, marginTop: 12 },
   skipBtn: {
     flex: 1,

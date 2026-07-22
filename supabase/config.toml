@@ -11,3 +11,39 @@ enabled = true
 verify_jwt = false
 import_map = "./functions/stripe-webhook/deno.json"
 entrypoint = "./functions/stripe-webhook/index.ts"
+
+[functions.classroom-media-token]
+enabled = true
+verify_jwt = true
+import_map = "./functions/classroom-media-token/deno.json"
+entrypoint = "./functions/classroom-media-token/index.ts"
+
+[functions.classroom-media-control]
+enabled = true
+verify_jwt = true
+import_map = "./functions/classroom-media-control/deno.json"
+entrypoint = "./functions/classroom-media-control/index.ts"
+
+[functions.classroom-translate]
+enabled = true
+verify_jwt = true
+import_map = "./functions/classroom-translate/deno.json"
+entrypoint = "./functions/classroom-translate/index.ts"
+
+[functions.classroom-material-url]
+enabled = true
+verify_jwt = true
+import_map = "./functions/classroom-material-url/deno.json"
+entrypoint = "./functions/classroom-material-url/index.ts"
+
+[functions.studio-image-ai]
+enabled = true
+verify_jwt = true
+import_map = "./functions/studio-image-ai/deno.json"
+entrypoint = "./functions/studio-image-ai/index.ts"
+
+[functions.studio-video-render]
+enabled = true
+verify_jwt = true
+import_map = "./functions/studio-video-render/deno.json"
+entrypoint = "./functions/studio-video-render/index.ts"

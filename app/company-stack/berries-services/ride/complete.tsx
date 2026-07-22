@@ -60,6 +60,7 @@ type RequestRow = {
 
 type ProviderRow = {
   id: string;
+  user_id?: string | null;
   full_name?: string | null;
   display_name?: string | null;
   name?: string | null;
@@ -194,7 +195,29 @@ export default function RideCompleteScreen() {
           .maybeSingle();
 
         if (!providerError) {
-          setProvider((providerData || null) as ProviderRow | null);
+          const loadedProvider = (providerData || null) as ProviderRow | null;
+          setProvider(loadedProvider);
+
+          if (loadedProvider?.user_id && loadedProvider.user_id === authData.user.id) {
+            const driverReturnTo = String(params.returnTo || "");
+            Alert.alert(
+              "Driver trip complete",
+              "The review screen is for the rider. Returning to your driver dashboard.",
+              [
+                {
+                  text: "OK",
+                  onPress: () => {
+                    router.replace(
+                      (driverReturnTo.includes("/ride/provider/")
+                        ? driverReturnTo
+                        : "/company-stack/berries-services/ride/provider/dashboard") as any,
+                    );
+                  },
+                },
+              ],
+            );
+            return;
+          }
         }
 
         const { data: summaryData } = await supabase
@@ -221,7 +244,7 @@ export default function RideCompleteScreen() {
     } finally {
       setLoading(false);
     }
-  }, [providerId, requestId]);
+  }, [params.returnTo, providerId, requestId]);
 
   useEffect(() => {
     loadData();

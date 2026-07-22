@@ -78,6 +78,25 @@ export class BerriesVoiceAssistant {
   }
 
   /**
+   * Speaks the instruction from the current navigation snapshot
+   */
+  speakCurrentInstruction(snapshot: BerriesNavigationSnapshot) {
+    if (!this.config.enabled) return;
+    const text = snapshot.spokenInstruction || snapshot.instruction;
+    if (!text) return;
+
+    // Stop current speech and say this immediately
+    this.stop().then(() => {
+      this.queueVoice(
+        text,
+        "maneuver",
+        10, // highest priority to override anything else
+        snapshot.distanceToStepMeters ?? undefined
+      );
+    });
+  }
+
+  /**
    * Queue a voice announcement with proper timing
    */
   private announceIfApproaching(instruction: string, distanceMeters: number) {

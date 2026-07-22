@@ -140,7 +140,7 @@ export class BerriesLiveNavigationSession {
     return this.getState();
   }
 
-  stop(p0: string) {
+  stop(_reason?: string) {
     // Clean up any pending reroute
     if (this.rerouteTimeoutId) {
       clearTimeout(this.rerouteTimeoutId);

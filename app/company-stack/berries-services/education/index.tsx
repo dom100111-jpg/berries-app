@@ -1,33 +1,17 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import ServiceHubScreen from "../../../../src/components/berries-services/ServiceHubScreen";
 
-export default function Screen() {
+export default function EducationHub() {
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Berries education</Text>
-      <Text style={styles.text}>This service screen is ready.</Text>
-    </View>
+    <ServiceHubScreen
+      serviceType="education"
+      title="Berries Education"
+      providerTitle="Education"
+      description="Tutoring, learning support, and education services."
+      icon="school-outline"
+      color="#14b8a6"
+      dashboardPath="/company-stack/berries-services/education/provider/dashboard"
+      registerPath="/company-stack/berries-services/education/provider/register"
+    />
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#f7fbff",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-  },
-  title: {
-    fontSize: 22,
-    fontWeight: "900",
-    color: "#111827",
-    marginBottom: 8,
-  },
-  text: {
-    fontSize: 15,
-    fontWeight: "700",
-    color: "#64748b",
-    textAlign: "center",
-  },
-});

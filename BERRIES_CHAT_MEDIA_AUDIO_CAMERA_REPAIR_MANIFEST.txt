@@ -1,0 +1,22 @@
+BERRIES CHAT MEDIA / AUDIO / CAMERA REPAIR
+
+MODIFIED
+app/_layout.tsx
+app/company-stack/chat/[conversationId].tsx
+src/BerriesChat/ChatCallAudioRoute.ts
+src/BerriesChat/ChatCallProvider.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ConversationScreen.tsx
+
+NEW
+supabase/migrations/20260808000100_berries_chat_media_presence_repair.sql
+
+DELETED
+None
+
+UNCHANGED AREAS
+Stream
+Studio
+Private Teacher / Classroom
+Berries Services
+Existing call notification Edge Function

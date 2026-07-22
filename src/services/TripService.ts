@@ -15,6 +15,7 @@ export type TripStatus =
   | "driver_to_pickup" 
   | "arrived" 
   | "picked_up" 
+  | "driver_to_dropoff"
   | "in_progress" 
   | "to_dropoff"
   | "on_trip"
@@ -91,6 +92,7 @@ export type TripEvent =
   | { type: "driver_to_pickup"; trip: Trip }
   | { type: "arrived"; trip: Trip }
   | { type: "picked_up"; trip: Trip }
+  | { type: "driver_to_dropoff"; trip: Trip }
   | { type: "in_progress"; trip: Trip }
   | { type: "to_dropoff"; trip: Trip }
   | { type: "on_trip"; trip: Trip }
@@ -352,7 +354,8 @@ export class TripService {
       accepted: ["driver_to_pickup", "cancelled"],
       driver_to_pickup: ["arrived", "cancelled"],
       arrived: ["picked_up", "cancelled"],
-      picked_up: ["in_progress", "to_dropoff", "completed", "cancelled"],
+      picked_up: ["driver_to_dropoff", "in_progress", "to_dropoff", "completed", "cancelled"],
+      driver_to_dropoff: ["completed", "cancelled"],
       in_progress: ["to_dropoff", "completed", "cancelled"],
       to_dropoff: ["completed", "cancelled"],
       on_trip: ["to_dropoff", "completed", "cancelled"],
@@ -464,6 +467,16 @@ export class TripService {
     }
 
     return updatedTrip;
+  }
+
+  async advancePickupToDropoff(note?: string): Promise<Trip> {
+    if (!this.currentTrip) {
+      throw new Error("No active trip");
+    }
+    const currentStatus = normalizeTripStatus(this.currentTrip.status);
+    // Pick up, then immediately start drop-off navigation
+    await this.updateTripStatus("picked_up", note || "Passenger picked up; drop-off navigation started");
+    return this.updateTripStatus("driver_to_dropoff", note || "Drop-off navigation started after pickup");
   }
 
   async updateDriverLocation(location: BerriesLatLng, heading: number, speed: number): Promise<void> {

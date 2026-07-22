@@ -165,7 +165,7 @@ async function fileUriToArrayBuffer(uri: string) {
   return buffer;
 }
 
-function normalizeMimeType(fileName?: string, mimeType?: string) {
+function normalizeMimeType(fileName?: string | null, mimeType?: string | null) {
   const lowerName = String(fileName || "").toLowerCase();
   const lowerMime = String(mimeType || "").toLowerCase();
 

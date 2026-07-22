@@ -4,7 +4,6 @@
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { router } from "expo-router";
-import * as Speech from "expo-speech";
 import React, {
   useCallback,
   useEffect,
@@ -28,6 +27,7 @@ import {
 } from "react-native";
 import * as Location from "expo-location";
 import MapView, {
+  Circle,
   Marker,
   Polyline,
   PROVIDER_GOOGLE,
@@ -38,19 +38,33 @@ import { Vibration } from "react-native";
 
 import { supabase } from "../../../../../src/lib/supabase";
 import { BERRIES_DRIVER_MAP_STYLE } from "../../../../../src/BerriesMap/BerriesMapStyles";
-import { BerriesNavigationEngine } from "../../../../../src/BerriesNavigation/BerriesNavigationEngine";
-import { BerriesRouteRenderer } from "../../../../../src/BerriesNavigation/BerriesRouteRenderer";
+import { BerriesLiveNavigationSession } from "../../../../../src/BerriesNavigation/BerriesLiveNavigationSession";
 import { BerriesCameraDirector } from "../../../../../src/BerriesNavigation/BerriesCameraDirector";
 import {
   BerriesMapLayerManager,
   BerriesMapRenderPackage,
 } from "../../../../../src/BerriesNavigation/BerriesMapLayerManager";
-import { BerriesLatLng } from "../../../../../src/BerriesNavigation/NavigationTypes";
 import {
-  checkBerriesProviderAccess,
+  actionSegmentsForSnapshot,
+  distanceKm,
+  smoothDisplayRoute,
+} from "../../../../../src/BerriesNavigation/RouteGeometry";
+import { BerriesLatLng } from "../../../../../src/BerriesNavigation/NavigationTypes";
+import { BerriesVoiceAssistant } from "../../../../../src/BerriesNavigation/BerriesVoiceAssistant";
+import { GoogleMapsInstructionCard } from "../components/GoogleMapsInstructionCard";
+import {
+  ACTIVE_RIDE_QUERY_STATUSES,
+  getNextAction as getRideNextAction,
+  isActiveTripStatus,
+  isDriverNavigationStatus,
+  isPassengerPickedUpStatus,
+  isTerminalTripStatus,
+  normalizeRidePhase,
+} from "../../../../../src/services/RideStateEngine";
+import {
   BerriesProviderDebtStatus,
 } from "../../../../../src/lib/berriesProviderAccess";
-import { useRideStore, RideStatus, RidePaymentMethod, RideRequest } from "../../../../../src/store/useRideStore";
+import { useRideStore, RidePaymentMethod, RideTrip } from "../../../../../src/store/useRideStore";
 import { getTripService, TripStatus } from "../../../../../src/services/TripService";
 
 // --- ENTERPRISE: Kalman Filter Implementation ---
@@ -154,84 +168,25 @@ class DeadReckoningEngine {
   }
 }
 
-// --- NATIVE MAP CONTROLLER ---
-class BerriesMapUIController {
-  private mapRef: any = null;
-  private markerRef: any = null;
-  private routeLineRef: any = null;
-  private routeRenderer = new BerriesRouteRenderer();
-  private lastMarkerPosition: BerriesLatLng | null = null;
-  private lastRouteCoords: BerriesLatLng[] | null = null;
-
-  attachMap(map: any, marker: any, routeLine: any) {
-    this.mapRef = map;
-    this.markerRef = marker;
-    this.routeLineRef = routeLine;
-  }
-
-  updateRoute(routeCoords: BerriesLatLng[], zoom: number) {
-    if (!this.routeLineRef || !routeCoords || routeCoords.length < 2) return;
-    if (this.lastRouteCoords && this.arraysEqual(this.lastRouteCoords, routeCoords)) return;
-    
-    const render = this.routeRenderer.renderRoute({
-      routeCoords,
-      zoom,
-    });
-    
-    this.routeLineRef.setNativeProps({
-      coordinates: render.remaining,
-      strokeWidth: render.strokes.lane,
-      strokeColor: render.colors.lane,
-    });
-    
-    this.lastRouteCoords = routeCoords;
-  }
-
-  updateMarker(coordinate: BerriesLatLng, heading: number) {
-    if (!this.markerRef || !coordinate) return;
-    if (this.lastMarkerPosition) {
-      const dist = this.distanceMeters(this.lastMarkerPosition, coordinate);
-      if (dist < 1) return;
-    }
-    
-    this.markerRef.setNativeProps({
-      coordinate: { 
-        latitude: coordinate.latitude, 
-        longitude: coordinate.longitude 
-      },
-      rotation: heading,
-    });
-    
-    this.lastMarkerPosition = coordinate;
-  }
-
-  private distanceMeters(a: BerriesLatLng, b: BerriesLatLng) {
-    const EARTH_METERS = 6371000;
-    const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
-    const dLon = ((b.longitude - a.longitude) * Math.PI) / 180;
-    const lat1 = (a.latitude * Math.PI) / 180;
-    const lat2 = (b.latitude * Math.PI) / 180;
-    const h =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    return EARTH_METERS * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-  }
-
-  private arraysEqual(a: BerriesLatLng[], b: BerriesLatLng[]) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-      if (a[i].latitude !== b[i].latitude || a[i].longitude !== b[i].longitude) {
-        return false;
-      }
-    }
-    return true;
-  }
-}
-
 // --- UTILITIES ---
 
 const BUCKET = "transport-verifications";
 const BLUE = "#0f67ff";
+
+// Single enterprise route palette. The dashboard is the final map owner, so no
+// hidden renderer/default colour can recolour the mounted route.
+const DRIVER_ROUTE_COLORS = {
+  glow: "rgba(42, 117, 175, 0.28)",
+  edge: "rgba(255, 255, 255, 0.96)",
+  body: "#8CCAF0",
+  lane: "#BFE5FA",
+  maneuver: "#FFFFFF",
+} as const;
+const NAV_ROUTE = "#C89B5B"; // light-brown route center
+const NAV_ROUTE_BODY = "#DDBF91"; // light-brown route body
+const NAV_ROUTE_GLOW = "rgba(107,76,38,0.40)"; // brown route shadow
+const NAV_ROUTE_EDGE = "#F4E4C7"; // pale-brown route edge
+const NAV_ROUTE_DASH: number[] = [12, 14];
 const DARK = "#020617";
 const TEXT = "#ffffff";
 const MUTED = "#cbd5e1";
@@ -239,9 +194,13 @@ const BORDER = "rgba(255,255,255,0.16)";
 const GLASS_DARK = "rgba(15,23,42,0.84)";
 const CARD_GLASS = "rgba(15,23,42,0.76)";
 const CARD_SOFT = "rgba(255,255,255,0.10)";
-const NEARBY_RADIUS_KM = 25;
+const NEARBY_RADIUS_KM = 100;
 const REQUEST_VISIBLE_MINUTES = 30;
 const REQUEST_EXPIRY_SECONDS = 30; // Auto-expiry countdown
+const ACTIVE_TRIP_STALE_MS = 12 * 60 * 60 * 1000;
+const REQUEST_POLL_INTERVAL_MS = 9000;
+const CAMERA_REFRESH_MS = 650;
+const isDev = typeof __DEV__ !== "undefined" ? __DEV__ : false;
 
 type TabKey = "home" | "vehicle" | "wallet" | "incoming" | "trips" | "settings";
 type Point = { latitude: number; longitude: number };
@@ -254,6 +213,8 @@ type ProviderProfile = {
   phone?: string | null;
   email?: string | null;
   service_area?: string | null;
+  city?: string | null;
+  country_code?: string | null;
   is_available?: boolean | null;
   verification_status?: string | null;
   can_receive_jobs?: boolean | null;
@@ -324,6 +285,8 @@ type RideRequestRow = {
   customer_user_id?: string | null;
   rider_name?: string | null;
   rider_phone?: string | null;
+  country_code?: string | null;
+  city?: string | null;
 };
 
 type ManeuverInfo = {
@@ -333,6 +296,7 @@ type ManeuverInfo = {
   distance: string;
   laneText: string;
   laneIcons?: (keyof typeof MaterialCommunityIcons.glyphMap)[];
+  nextRoadName?: string | null;
 };
 
 type SignedUrlMap = Record<string, string>;
@@ -396,23 +360,35 @@ function getPoint(lat?: number | null, lng?: number | null): Point | null {
   return { latitude: lat, longitude: lng };
 }
 
-function getPickupPoint(request?: RideRequestRow | null) {
-  return getPoint(request?.pickup_lat, request?.pickup_lng);
+function getPickupPoint(request?: any | null) {
+  return (
+    getPoint(request?.pickup_lat, request?.pickup_lng) ||
+    getPoint(request?.pickupLocation?.latitude, request?.pickupLocation?.longitude)
+  );
 }
-function getDropoffPoint(request?: RideRequestRow | null) {
-  return getPoint(request?.dropoff_lat, request?.dropoff_lng);
+function getDropoffPoint(request?: any | null) {
+  return (
+    getPoint(request?.dropoff_lat, request?.dropoff_lng) ||
+    getPoint(request?.dropoffLocation?.latitude, request?.dropoffLocation?.longitude)
+  );
 }
 
-function distanceKm(a: Point, b: Point) {
-  const r = 6371;
-  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
-  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
-  const lat1 = (a.latitude * Math.PI) / 180;
-  const lat2 = (b.latitude * Math.PI) / 180;
-  const value =
-    Math.sin(dLat / 2) ** 2 +
-    Math.sin(dLng / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return r * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+function isRideRequestRow(value: RideRequestRow | RideTrip | null | undefined): value is RideRequestRow {
+  return !!value && ("pickup_address" in value || "dropoff_address" in value);
+}
+
+function getRideAddress(
+  value: RideRequestRow | RideTrip | null | undefined,
+  kind: "pickup" | "dropoff",
+): string {
+  if (!value) return "";
+  if (isRideRequestRow(value)) {
+    return kind === "pickup"
+      ? value.pickup_address || ""
+      : value.dropoff_address || "";
+  }
+  // RideTrip intentionally stores lifecycle data only. Addresses live on the request row.
+  return "";
 }
 
 function money(value?: number | null, currency?: string | null) {
@@ -455,16 +431,6 @@ function formatMeters(value?: number | null) {
   return `${km.toFixed(km < 10 ? 1 : 0)} km`;
 }
 
-function formatDurationFromSeconds(value?: number | null) {
-  const seconds = Number(value || 0);
-  if (!Number.isFinite(seconds) || seconds <= 0) return "--";
-  const minutes = Math.max(1, Math.round(seconds / 60));
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? `${hours} hr ${rest} min` : `${hours} hr`;
-}
-
 function statusColor(status?: string | null) {
   const s = String(status || "pending").toLowerCase();
   if (s === "approved" || s === "active") return "#bbf7d0";
@@ -486,15 +452,72 @@ function vehicleIsApproved(vehicle?: VehicleRow | null) {
   );
 }
 
-function normalizeStatus(status?: string | null) {
-  return String(status || "")
-    .toLowerCase()
-    .trim();
+function normalizeNavigationIcon(value?: string | null): keyof typeof MaterialCommunityIcons.glyphMap {
+  const safeValue = String(value || "arrow-up-bold");
+  return (safeValue.startsWith("shield:") ? "arrow-up-bold" : safeValue) as keyof typeof MaterialCommunityIcons.glyphMap;
+}
+
+function isRecommendedLaneIcon(value?: string | null) {
+  const icon = String(value || "").toLowerCase();
+  return !!icon && icon !== "minus" && icon !== "arrow-up-thin";
 }
 
 function isOpenRequest(status?: string | null) {
-  const s = normalizeStatus(status);
-  return s === "open" || s === "searching";
+  return normalizeRidePhase(status) === "searching";
+}
+
+function normalizeScope(value?: string | null) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+(city|county|district)$/i, "");
+}
+
+function normalizeCountryScope(value?: string | null) {
+  const clean = String(value || "").trim().toLowerCase();
+  if (!clean) return "";
+
+  const compact = clean.replace(/[^a-z]/g, "");
+  const aliases: Record<string, string> = {
+    tw: "TW",
+    twn: "TW",
+    taiwan: "TW",
+    taiwanprovinceofchina: "TW",
+    us: "US",
+    usa: "US",
+    unitedstates: "US",
+    unitedstatesofamerica: "US",
+    uk: "GB",
+    gb: "GB",
+    gbr: "GB",
+    unitedkingdom: "GB",
+  };
+
+  return aliases[compact] || clean.toUpperCase();
+}
+
+function requestMatchesProviderScope(request: RideRequestRow, provider?: ProviderProfile | null) {
+  if (!provider) return false;
+
+  const providerCountry = normalizeCountryScope(provider.country_code);
+  const requestCountry = normalizeCountryScope(request.country_code);
+  if (providerCountry && requestCountry && providerCountry !== requestCountry) return false;
+
+  const providerCity = normalizeScope(provider.city || provider.service_area);
+  const requestCity = normalizeScope(request.city);
+  if (
+    requestCity &&
+    providerCity &&
+    requestCity !== providerCity &&
+    !requestCity.includes(providerCity) &&
+    !providerCity.includes(requestCity)
+  ) {
+    // Reverse geocoding often stores district/neighborhood on requests while
+    // driver profiles store the municipality. Distance remains the hard guard.
+    return true;
+  }
+
+  return true;
 }
 
 function requestAgeMinutes(request: RideRequestRow) {
@@ -517,69 +540,28 @@ function shouldKeepIncomingRequest(request: RideRequestRow) {
   return isFreshOpenRequest(request) && !request.accepted_provider_id && !request.provider_id && !request.driver_id;
 }
 
-function isFinishedStatus(status?: string | null) {
-  const s = normalizeStatus(status);
-  return (
-    s === "completed" ||
-    s === "cancelled" ||
-    s.includes("complete") ||
-    s.includes("cancel")
-  );
+function devWarn(...args: any[]) {
+  if (isDev) console.warn(...args);
 }
 
-function isActiveTripStatus(status?: string | null) {
-  const s = normalizeStatus(status);
-  return (
-    !isFinishedStatus(s) &&
-    [
-      "accepted",
-      "assigned",
-      "driver_to_pickup",
-      "arrived",
-      "picked_up",
-      "in_progress",
-      "to_dropoff",
-      "on_trip",
-    ].includes(s)
-  );
-}
+function getReadableErrorMessage(error: any, fallback: string) {
+  const message =
+    error?.message ||
+    error?.error_description ||
+    error?.details ||
+    error?.hint ||
+    "";
 
-function isPickedUp(status?: string | null) {
-  const s = normalizeStatus(status);
-  return (
-    s === "picked_up" ||
-    s === "in_progress" ||
-    s === "to_dropoff" ||
-    s === "on_trip"
-  );
-}
+  if (typeof message === "string" && message.trim()) {
+    return message.trim();
+  }
 
-function isDriverNavigationStatus(status?: string | null) {
-  const s = normalizeStatus(status);
-  return (
-    s === "driver_to_pickup" ||
-    s === "picked_up" ||
-    s === "in_progress" ||
-    s === "to_dropoff" ||
-    s === "on_trip"
-  );
-}
+  const status = Number(error?.status || error?.statusCode || 0);
+  if (Number.isFinite(status) && status >= 400) {
+    return `Server returned ${status}. Please try again in a moment.`;
+  }
 
-function getNextAction(status?: string | null) {
-  const s = normalizeStatus(status);
-  if (s === "accepted" || s === "assigned") {
-    return { label: "Start", nextStatus: "driver_to_pickup" };
-  }
-  if (s === "driver_to_pickup") {
-    return { label: "Arrived", nextStatus: "arrived" };
-  }
-  if (s === "arrived") {
-    return { label: "Pick Up", nextStatus: "picked_up" };
-  }
-  if (isPickedUp(s)) {
-    return { label: "Complete", nextStatus: "completed" };
-  }
-  return null;
+  return fallback;
 }
 
 async function getCurrentDriverPoint() {
@@ -587,7 +569,7 @@ async function getCurrentDriverPoint() {
   if (!permission.granted)
     throw new Error("Please allow location access to go online.");
   const current = await Location.getCurrentPositionAsync({
-    accuracy: Location.Accuracy.BestForNavigation,
+    accuracy: Location.Accuracy.High,
   });
   return {
     point: {
@@ -608,6 +590,49 @@ function getLiveLocationRequestId(item: any): string | null {
   return null;
 }
 
+function getRideItemUpdatedAt(item: any): string | null {
+  return (
+    item?.updated_at ||
+    item?.created_at ||
+    item?.lastUpdatedAt ||
+    item?.startedAt ||
+    null
+  );
+}
+
+function getRideItemProviderId(item: any): string | null {
+  return (
+    item?.provider_id ||
+    item?.driver_id ||
+    item?.accepted_provider_id ||
+    item?.providerId ||
+    null
+  );
+}
+
+function rideItemBelongsToProvider(item: any, providerId?: string | null) {
+  if (!item || !providerId) return false;
+  return getRideItemProviderId(item) === providerId;
+}
+
+function isStaleActiveRideItem(item: any) {
+  if (!item || !isActiveTripStatus(item.status)) return false;
+  const rawDate = getRideItemUpdatedAt(item);
+  if (!rawDate) return false;
+  const time = new Date(rawDate).getTime();
+  if (!Number.isFinite(time)) return false;
+  return Date.now() - time > ACTIVE_TRIP_STALE_MS;
+}
+
+function isUsableActiveRideItem(item: any, providerId?: string | null) {
+  return (
+    !!item &&
+    isActiveTripStatus(item.status) &&
+    rideItemBelongsToProvider(item, providerId) &&
+    !isStaleActiveRideItem(item)
+  );
+}
+
 async function validateRequestId(requestId?: string | null) {
   if (!requestId) return null;
 
@@ -618,18 +643,17 @@ async function validateRequestId(requestId?: string | null) {
     .maybeSingle();
 
   if (error) {
-    console.warn("[Provider] Could not validate request_id:", requestId, error.message || error);
+    devWarn("[Provider] Could not validate request_id:", requestId, error.message || error);
     return null;
   }
 
   if (!data?.id) {
-    console.warn("[Provider] request_id is not valid, dropping it from live location payload:", requestId);
+    devWarn("[Provider] request_id is not valid, dropping it from live location payload:", requestId);
   }
 
   return data?.id || null;
 }
 
-// ✅ ADD THIS HELPER FUNCTION BEFORE saveProviderLiveLocation
 async function insertWithRetry(
   table: string,
   payload: any,
@@ -648,20 +672,19 @@ async function insertWithRetry(
           payload?.request_id;
 
         if (invalidRequestFk) {
-          console.warn("[Provider] Invalid request_id on live location insert:", payload.request_id);
+          devWarn("[Provider] Invalid request_id on live location insert:", payload.request_id);
           const safePayload = { ...payload };
           delete safePayload.request_id;
 
           const { error: safeError } = await supabase.from("transport_live_locations").insert(safePayload);
           if (!safeError) {
-            console.log("[Provider] Live location inserted without invalid request_id. It will be associated when the request exists.");
             return { data: null, error: null };
           }
 
-          console.error("[Provider] Retry insert without request_id failed:", safeError);
+          devWarn("[Provider] Retry insert without request_id failed:", safeError);
         }
 
-        console.error(`[Attempt ${attempt}/${maxRetries}] Insert error:`, error);
+        devWarn(`[Attempt ${attempt}/${maxRetries}] Insert error:`, error);
         if (attempt < maxRetries) {
           await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
           continue;
@@ -669,10 +692,9 @@ async function insertWithRetry(
         return { data: null, error };
       }
 
-      console.log("✅ Insert successful on attempt", attempt);
       return { data, error: null };
     } catch (catchError) {
-      console.error(`[Attempt ${attempt}/${maxRetries}] Connection error:`, catchError);
+      devWarn(`[Attempt ${attempt}/${maxRetries}] Connection error:`, catchError);
       if (attempt < maxRetries) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
       }
@@ -696,7 +718,7 @@ async function updateWithRetry(
         .eq(filterKey, filterId);
 
       if (error) {
-        console.error(`[Attempt ${attempt}/${maxRetries}] Update error:`, error);
+        devWarn(`[Attempt ${attempt}/${maxRetries}] Update error:`, error);
         if (attempt < maxRetries) {
           await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
           continue;
@@ -704,10 +726,9 @@ async function updateWithRetry(
         return { error };
       }
 
-      console.log("✅ Update successful on attempt", attempt);
       return { data, error: null };
     } catch (error) {
-      console.error(`[Attempt ${attempt}/${maxRetries}] Connection error:`, error);
+      devWarn(`[Attempt ${attempt}/${maxRetries}] Connection error:`, error);
       if (attempt < maxRetries) {
         await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
       }
@@ -716,7 +737,6 @@ async function updateWithRetry(
   return { error: "All retry attempts failed" };
 }
 
-// ✅ MAIN FUNCTION - REPLACE THE OLD ONE WITH THIS
 async function saveProviderLiveLocation(
   providerId: string,
   point: Point,
@@ -726,6 +746,11 @@ async function saveProviderLiveLocation(
   accuracy?: number | null,
 ) {
   try {
+    if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude)) {
+      devWarn("[Provider] Skipping invalid live location:", point);
+      return;
+    }
+
     const safeRequestId = await validateRequestId(requestId || null);
     const payload = {
       provider_id: providerId,
@@ -750,8 +775,6 @@ async function saveProviderLiveLocation(
       });
 
     if (error) {
-      console.log("Upsert failed, trying update/insert fallback...");
-      
       // If upsert fails, check if record exists
       const { data: existing } = await supabase
         .from("transport_live_locations")
@@ -762,11 +785,11 @@ async function saveProviderLiveLocation(
 
       if (existing?.id) {
         // Record exists - UPDATE it with retry
-        console.log("Found existing record, updating...");
-        
         const updatePayload = {
           latitude: point.latitude,
           longitude: point.longitude,
+          lat: point.latitude,
+          lng: point.longitude,
           heading: heading || 0,
           speed: speed || 0,
           accuracy: accuracy || null,
@@ -782,14 +805,10 @@ async function saveProviderLiveLocation(
         );
 
         if (updateError) {
-          console.error("Update failed after all retries:", updateError);
-        } else {
-          console.log("Location updated successfully");
+          devWarn("Update failed after all retries:", updateError);
         }
       } else {
         // Record doesn't exist - INSERT it with retry
-        console.log("No existing record, inserting new one...");
-        
         const { error: insertError } = await insertWithRetry(
           "transport_live_locations",
           payload,
@@ -797,16 +816,12 @@ async function saveProviderLiveLocation(
         );
 
         if (insertError) {
-          console.error("Insert failed after all retries:", insertError);
-        } else {
-          console.log("Location inserted successfully");
+          devWarn("Insert failed after all retries:", insertError);
         }
       }
-    } else {
-      console.log("Location upserted successfully");
     }
   } catch (error) {
-    console.error("Save location error:", error);
+    devWarn("Save location error:", error);
   }
 }
 
@@ -824,6 +839,23 @@ function smoothHeadingValue(previous: number, next: number, factor = 0.24) {
   const to = normalizeHeadingValue(next);
   return normalizeHeadingValue(from + headingDelta(from, to) * factor);
 }
+function routeKey(point: Point | null | undefined): string {
+  if (!point) return "";
+  return `${point.latitude.toFixed(6)},${point.longitude.toFixed(6)}`;
+}
+
+function pointDistanceMeters(a: Point, b: Point) {
+  const earth = 6371000;
+  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
+  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
+  const lat1 = (a.latitude * Math.PI) / 180;
+  const lat2 = (b.latitude * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) *
+      Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return earth * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
 
 function bearingBetweenPoints(a: Point, b: Point) {
   const lat1 = (a.latitude * Math.PI) / 180;
@@ -834,6 +866,50 @@ function bearingBetweenPoints(a: Point, b: Point) {
     Math.cos(lat1) * Math.sin(lat2) -
     Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
   return normalizeHeadingValue((Math.atan2(y, x) * 180) / Math.PI);
+}
+
+
+function destinationPoint(
+  origin: Point,
+  bearingDegrees: number,
+  distanceMetersValue: number,
+): Point {
+  const earthRadiusMeters = 6371000;
+  const angularDistance = distanceMetersValue / earthRadiusMeters;
+  const bearingRadians = (bearingDegrees * Math.PI) / 180;
+  const latitude1 = (origin.latitude * Math.PI) / 180;
+  const longitude1 = (origin.longitude * Math.PI) / 180;
+
+  const latitude2 = Math.asin(
+    Math.sin(latitude1) * Math.cos(angularDistance) +
+      Math.cos(latitude1) * Math.sin(angularDistance) * Math.cos(bearingRadians),
+  );
+  const longitude2 = longitude1 + Math.atan2(
+    Math.sin(bearingRadians) * Math.sin(angularDistance) * Math.cos(latitude1),
+    Math.cos(angularDistance) - Math.sin(latitude1) * Math.sin(latitude2),
+  );
+
+  return {
+    latitude: (latitude2 * 180) / Math.PI,
+    longitude: (longitude2 * 180) / Math.PI,
+  };
+}
+
+function maneuverArrowHead(
+  coordinates: Point[],
+  wingLengthMeters = 13,
+): { left: Point[]; right: Point[] } | null {
+  if (coordinates.length < 2) return null;
+  const tip = coordinates[coordinates.length - 1];
+  let previousIndex = coordinates.length - 2;
+  while (previousIndex > 0 && pointDistanceMeters(coordinates[previousIndex], tip) < 4) {
+    previousIndex -= 1;
+  }
+  const travelHeading = bearingBetweenPoints(coordinates[previousIndex], tip);
+  return {
+    left: [destinationPoint(tip, travelHeading + 145, wingLengthMeters), tip],
+    right: [destinationPoint(tip, travelHeading - 145, wingLengthMeters), tip],
+  };
 }
 
 function projectPointToSegmentKm(point: Point, start: Point, end: Point) {
@@ -877,9 +953,8 @@ class RideRequestHandler {
     try {
       // 3 strong vibration bursts
       Vibration.vibrate([300, 100, 300, 100, 300]);
-      console.log("[RideRequestHandler] 🔔 New request! (Vibration delivered)");
     } catch (error) {
-      console.warn("[RideRequestHandler] Vibration failed:", error);
+      devWarn("[RideRequestHandler] Vibration failed:", error);
     }
   }
 
@@ -893,7 +968,7 @@ class RideRequestHandler {
     this.countdownTimer = setInterval(() => {
       seconds -= 1;
       onTick(seconds);
-      
+
       if (seconds <= 0) {
         this.stopCountdown();
         if (this.onExpire) {
@@ -918,13 +993,12 @@ class RideRequestHandler {
 // --- MAIN COMPONENT ---
 
 export default function RideProviderDashboard() {
-  // Helper function for GPS speed
-  function readableGpsSpeed(
+  const readableGpsSpeed = useCallback((
     locationSpeed?: number | null,
     previous?: { point: Point; timestamp: number } | null,
     point?: Point | null,
     timestamp?: number,
-  ) {
+  ) => {
     if (
       typeof locationSpeed === "number" &&
       Number.isFinite(locationSpeed) &&
@@ -944,7 +1018,7 @@ export default function RideProviderDashboard() {
 
     if (!Number.isFinite(derived) || derived < 0) return 0;
     return Math.min(45, derived);
-  }
+  }, []);
 
   // --- ENTERPRISE: Kalman Filter Instances ---
   const latFilterRef = useRef(new KalmanFilter(0.05, 0.5));
@@ -957,22 +1031,32 @@ export default function RideProviderDashboard() {
   const requestHandlerRef = useRef<RideRequestHandler | null>(null);
 
   const locationWatcherRef = useRef<Location.LocationSubscription | null>(null);
+  const locationWatchRequestIdRef = useRef<string | null>(null);
+  const initialLoadStartedRef = useRef(false);
+  const initialFocusDoneRef = useRef(false);
   const providerRef = useRef<ProviderProfile | null>(null);
   const driverPointRef = useRef<Point | null>(null);
+  const lastVisibleDriverPointRef = useRef<Point | null>(null);
   const targetPointRef = useRef<Point | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+  const activeTripRef = useRef<any>(null);
   const declinedRequestIdsRef = useRef<Record<string, boolean>>({});
+  const notifiedRequestIdsRef = useRef<Record<string, boolean>>({});
   const dashboardY = useRef(new Animated.Value(0)).current;
   const dashboardOpacity = useRef(new Animated.Value(1)).current;
   const dashboardOpenRef = useRef(true);
   const followDriverRef = useRef(true);
-  const navigationEngineRef = useRef(new BerriesNavigationEngine());
+  // ✅ FIX: Use BerriesLiveNavigationSession to wrap the engine with reroute cooldowns,
+  // microtask batching, and proper state synchronization.
+  const liveSessionRef = useRef(new BerriesLiveNavigationSession());
+  const navigationEngineRef = useRef(liveSessionRef.current.getEngine());
+  const voiceAssistantRef = useRef(
+    new BerriesVoiceAssistant({ enabled: true, rate: 0.98, language: "en-US" }),
+  );
   const cameraDirectorRef = useRef(new BerriesCameraDirector());
   const layerManagerRef = useRef(new BerriesMapLayerManager());
   const motionEngineRef = useRef(navigationEngineRef.current.motion);
-  const instructionEngineRef = useRef(navigationEngineRef.current.instruction);
   const signEngineRef = useRef(navigationEngineRef.current.sign);
-  const cameraControlEngineRef = useRef(cameraDirectorRef.current.getCameraControl());
   const navigationControlsEngineRef = useRef(navigationEngineRef.current.controls);
   const carAnchorEngineRef = useRef(navigationEngineRef.current.carAnchor);
   const routeRendererRef = useRef(navigationEngineRef.current.routeRenderer);
@@ -980,11 +1064,18 @@ export default function RideProviderDashboard() {
   const navigationSnapshotRef = useRef<any>(null);
   const navigationStartedRef = useRef(false);
   const routeBuildLockRef = useRef(false);
+  const routeBuildGenerationRef = useRef(0);
+  const navigationCameraRef = useRef<typeof navigationCamera | null>(null);
+  const fitCameraToPointsRef = useRef<typeof fitCameraToPoints | null>(null);
   const currentNavigationTargetRef = useRef<string | null>(null);
-  const spokenMarksRef = useRef<Record<string, boolean>>({});
-  const lastVoiceTextRef = useRef("");
   const lastRerouteAtRef = useRef(0);
   const statusLockRef = useRef(false);
+  const _panResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cameraWatchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastCameraFollowAtRef = useRef(0);
+  const cameraAnimationUntilRef = useRef(0);
+  const lastCameraFollowPointRef = useRef<Point | null>(null);
+  const lastCameraFollowHeadingRef = useRef(0);
   const rawDriverPointRef = useRef<Point | null>(null);
   const lastGpsSampleRef = useRef<{ point: Point; timestamp: number } | null>(
     null,
@@ -993,11 +1084,7 @@ export default function RideProviderDashboard() {
   const smoothedHeadingRef = useRef(0);
   const smoothedSpeedRef = useRef(0);
 
-  // --- NATIVE CONTROLLER REFS ---
-  const mapControllerRef = useRef(new BerriesMapUIController());
-  const mapRef = useRef<MapView>(null);
-  const routeLineRef = useRef<React.ElementRef<typeof Polyline>>(null);
-  const markerRef = useRef<React.ElementRef<typeof Marker>>(null);
+  const mapRef = useRef<MapView | null>(null);
   const [mapLayers, setMapLayers] = useState<BerriesMapRenderPackage>(
     layerManagerRef.current.getRenderPackage(),
   );
@@ -1012,6 +1099,7 @@ export default function RideProviderDashboard() {
     timestamp: number;
   } | null>(null);
   const batchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const locationProcessingRef = useRef(false);
 
   // --- ENTERPRISE: Zustand Store Hook ---
   const {
@@ -1028,6 +1116,7 @@ export default function RideProviderDashboard() {
     clearIncomingRequests: clearRideRequests,
     setActiveRequestId: setRideActiveRequestId,
     rollback: rollbackRideState,
+    clearFinishedTrip: clearFinishedRideStore,
   } = useRideStore();
 
   // --- ENTERPRISE: Driver Earnings (Live Update) ---
@@ -1063,15 +1152,18 @@ export default function RideProviderDashboard() {
   // Local state for requests and trips (synced with store)
   const [localRequests, setLocalRequests] = useState<RideRequestRow[]>([]);
   const [localTrips, setLocalTrips] = useState<RideRequestRow[]>([]);
+  const localRequestsRef = useRef<RideRequestRow[]>([]);
 
   const [navigationStarted, setNavigationStarted] = useState(false);
   const [navigationRoute, setNavigationRoute] = useState<any>(null);
   const [navigationSnapshot, setNavigationSnapshot] = useState<any>(null);
+  const [driverVoiceEnabled, setDriverVoiceEnabled] = useState(true);
   const [routeChoices, setRouteChoices] = useState<any[]>([]);
   const [pendingNavigationRoute, setPendingNavigationRoute] = useState<any>(null);
   const [pendingNavigationDestinationName, setPendingNavigationDestinationName] = useState<string | null>(null);
   const [routeChoiceLoading, setRouteChoiceLoading] = useState(false);
   const [mapZoom, setMapZoom] = useState(16);
+  const [routePulse, setRoutePulse] = useState(false);
   const [followingDriver, setFollowingDriver] = useState(true);
   const [cameraControl, setCameraControl] = useState<any>(null);
   const [navigationControls, setNavigationControls] = useState<any>(
@@ -1082,18 +1174,29 @@ export default function RideProviderDashboard() {
 
   const [signedUrls, setSignedUrls] = useState<SignedUrlMap>({});
   const [driverPoint, setDriverPoint] = useState<Point | null>(null);
-    const safeDriverPoint: Point = driverPoint || {
-    latitude: 24.1477,
-    longitude: 120.6736,
-  };
-  const driverMarkerPoint: Point =
-    carAnchor?.markerPosition ||
-    carAnchor?.navigationPosition ||
-    driverPoint ||
-    safeDriverPoint;
+  // Native MapView location events are the same source used by the blue GPS dot.
+  // Keep this source independent from trip/session cleanup so completing a ride
+  // can never remove the driver's visible GPS/car marker.
+  const [nativeMapGpsPoint, setNativeMapGpsPoint] = useState<Point | null>(null);
+  const [nativeMapGpsHeading, setNativeMapGpsHeading] = useState<number | null>(null);
+  const [driverCarRenderEpoch, setDriverCarRenderEpoch] = useState(0);
+  // Incremented after a completed-trip confirmation to fully remount MapView
+  // and create a clean dashboard GPS/car session.
+  const [dashboardSessionEpoch, setDashboardSessionEpoch] = useState(0);
+  const nativeMapGpsPointRef = useRef<Point | null>(null);
+  const nativeMapGpsHeadingRef = useRef<number | null>(null);
+  const nativeLocationRenderAtRef = useRef(0);
+
+  // The visible car is pinned to the native blue-dot coordinate first. The
+  // application GPS watcher remains only as a fallback when the native map has
+  // not emitted its first location event yet.
+  const driverMarkerPoint: Point | null =
+    nativeMapGpsPoint || driverPoint || driverPointRef.current || lastVisibleDriverPointRef.current || null;
 
   const [driverHeading, setDriverHeading] = useState(0);
   const [completionOpen, setCompletionOpen] = useState(false);
+  const completionOpenRef = useRef(false);
+  const completionRequestIdRef = useRef<string | null>(null);
   const [completedTrip, setCompletedTrip] = useState<RideRequestRow | null>(
     null,
   );
@@ -1106,24 +1209,93 @@ export default function RideProviderDashboard() {
   }, [provider]);
   useEffect(() => {
     driverPointRef.current = driverPoint;
+    if (driverPoint) lastVisibleDriverPointRef.current = driverPoint;
   }, [driverPoint]);
+  useEffect(() => {
+    completionOpenRef.current = completionOpen;
+  }, [completionOpen]);
+  useEffect(() => {
+    localRequestsRef.current = localRequests;
+  }, [localRequests]);
 
   useEffect(() => {
     const manager = layerManagerRef.current;
+    manager.registerLayer({
+      id: "driver-route",
+      owner: "driver-dashboard",
+      kind: "route",
+      priority: 20,
+    });
+    manager.registerLayer({
+      id: "driver-trip-pins",
+      owner: "driver-dashboard",
+      kind: "pickup",
+      priority: 40,
+    });
+    manager.registerLayer({
+      id: "driver-maneuver-arrows",
+      owner: "driver-dashboard",
+      kind: "custom",
+      priority: 60,
+    });
+    manager.registerLayer({
+      id: "driver-car",
+      owner: "driver-dashboard",
+      kind: "driver",
+      priority: 70,
+    });
     const unsubscribe = manager.subscribe((nextPackage) => {
       const key = mapRenderPackageKey(nextPackage);
       if (lastLayerPackageKeyRef.current === key) return;
       lastLayerPackageKeyRef.current = key;
       setMapLayers(nextPackage);
     });
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      manager.removeByOwner("driver-dashboard");
+    };
   }, []);
   useEffect(() => {
     navigationSnapshotRef.current = navigationSnapshot;
   }, [navigationSnapshot]);
   useEffect(() => {
+    return () => {
+      voiceAssistantRef.current.stop();
+    };
+  }, []);
+  useEffect(() => {
+    const assistant = voiceAssistantRef.current;
+    assistant.setEnabled(driverVoiceEnabled);
+    if (!driverVoiceEnabled) return;
+    if (navigationStarted && navigationSnapshot?.isNavigating) {
+      assistant.processSnapshot(navigationSnapshot);
+    }
+  }, [driverVoiceEnabled, navigationStarted, navigationSnapshot]);
+  useEffect(() => {
     carAnchorRef.current = carAnchor;
   }, [carAnchor]);
+
+  // ✅ FIX #5: Subscribe to live session state for proper synchronization
+  useEffect(() => {
+    const session = liveSessionRef.current;
+    const unsubscribe = session.subscribe((sessionState) => {
+      if (sessionState.snapshot && navigationStartedRef.current) {
+        setNavigationSnapshot(sessionState.snapshot);
+      }
+      if (sessionState.phase === 'rerouting') {
+        setRoutePulse(true);
+      } else if (sessionState.phase === 'navigating') {
+        setRoutePulse(false);
+        followDriverRef.current = true;
+        setFollowingDriver(true);
+      }
+      if (sessionState.route) {
+        navigationRouteRef.current = sessionState.route;
+        setNavigationRoute(sessionState.route);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
 
   function mapRenderPackageKey(renderPackage: BerriesMapRenderPackage) {
     return JSON.stringify({
@@ -1135,6 +1307,7 @@ export default function RideProviderDashboard() {
         marker.coordinate?.latitude,
         marker.coordinate?.longitude,
         marker.heading,
+        (marker as any).isNavigating,
         marker.visible,
       ]),
       polylines: renderPackage.polylines.map((line) => [
@@ -1147,6 +1320,7 @@ export default function RideProviderDashboard() {
         line.coordinates[line.coordinates.length - 1]?.longitude,
         line.strokeWidth,
         line.strokeColor,
+        JSON.stringify(line.lineDashPattern || []),
       ]),
       polygons: renderPackage.polygons.map((polygon) => [
         polygon.id,
@@ -1222,51 +1396,67 @@ export default function RideProviderDashboard() {
   const readyToWork = approved && vehicleIsApproved(activeVehicle);
 
   const resolvedActiveTrip = useMemo(() => {
-    // First try from store
-    if (storeTrip) return storeTrip;
-
-    // Fallback to local trips
-    return (
+    const activeLocalTrip =
       localTrips
-        .filter((trip) => isActiveTripStatus(trip.status))
-        .filter((trip) => {
-          const id = provider?.id;
-          if (!id) return false;
-          return (
-            trip.provider_id === id ||
-            trip.driver_id === id ||
-            trip.accepted_provider_id === id
-          );
-        })
+        .filter((trip) => isUsableActiveRideItem(trip, provider?.id))
         .sort((a, b) => {
-          const bTime = new Date(b.updated_at || b.created_at || 0).getTime();
-          const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
+          const bTime = new Date(getRideItemUpdatedAt(b) || 0).getTime();
+          const aTime = new Date(getRideItemUpdatedAt(a) || 0).getTime();
           return bTime - aTime;
-        })[0] || null
-    );
+        })[0] || null;
+
+    // Prefer the canonical TripService/store trip. The public request row keeps
+    // `picked_up` while the trip itself is already `driver_to_dropoff`; choosing
+    // the request row here made the Complete button send picked_up -> completed.
+    if (isUsableActiveRideItem(storeTrip, provider?.id)) return storeTrip;
+    if (activeLocalTrip) return activeLocalTrip;
+
+    return null;
   }, [storeTrip, localTrips, provider?.id]);
   const activeTrip = resolvedActiveTrip;
+  const activeTripRequestId = useMemo(
+    () => getLiveLocationRequestId(activeTrip),
+    [activeTrip],
+  );
+
+  useEffect(() => {
+    activeTripRef.current = activeTrip;
+  }, [activeTrip]);
+
+  useEffect(() => {
+    if (!storeTrip || !provider?.id) return;
+    if (isUsableActiveRideItem(storeTrip, provider.id)) return;
+
+    clearFinishedRideStore();
+    activeRequestIdRef.current = null;
+    cleanupFinishedNavigation();
+  }, [
+    storeTrip?.id,
+    storeTrip?.status,
+    (storeTrip as any)?.lastUpdatedAt,
+    provider?.id,
+    clearFinishedRideStore,
+  ]);
 
   useEffect(() => {
     if (!tripService || !provider?.id || !activeVehicle?.id) return;
 
     tripService.initialize(provider.id, activeVehicle.id);
 
-    if (!activeTrip?.id) return;
+    if (!activeTripRequestId) return;
 
     let cancelled = false;
     (async () => {
-      const hydrated = await tripService.ensureActiveTripFromRequest(activeTrip.id);
+      const hydrated = await tripService.ensureActiveTripFromRequest(activeTripRequestId);
       if (!cancelled && hydrated) {
-        setRideStatus(hydrated.status as RideStatus);
-        setRideActiveRequestId(hydrated.requestId || activeTrip.id);
+        setRideActiveRequestId(hydrated.requestId || activeTripRequestId);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [tripService, provider?.id, activeVehicle?.id, activeTrip?.id, activeTrip?.status]);
+  }, [tripService, provider?.id, activeVehicle?.id, activeTripRequestId, activeTrip?.status]);
 
   const mapRequest =
     activeTrip || (providerAccessBlocked ? null : localRequests[0]) || null;
@@ -1275,7 +1465,7 @@ export default function RideProviderDashboard() {
 
   const targetPoint = useMemo(() => {
     if (!activeTrip) return pickupPoint;
-    return isPickedUp(activeTrip.status) ? dropoffPoint : pickupPoint;
+    return isPassengerPickedUpStatus(activeTrip.status) ? dropoffPoint : pickupPoint;
   }, [activeTrip, pickupPoint, dropoffPoint]);
 
   useEffect(() => {
@@ -1289,13 +1479,9 @@ export default function RideProviderDashboard() {
   }, [carAnchor?.navigationPosition, driverPoint, targetPoint]);
 
   const maneuverInfo = useMemo(() => {
-  // Handle both RideRequestRow and RideTrip types
-  const isRideRequest = activeTrip && 'pickup_address' in activeTrip;
-  const isRideTrip = activeTrip && 'pickupAddress' in activeTrip;
-  
-  const fallbackPlaceName = isPickedUp(activeTrip?.status)
-    ? isRideRequest ? (activeTrip as any)?.dropoff_address : isRideTrip ? (activeTrip as any)?.dropoffAddress : ''
-    : isRideRequest ? (activeTrip as any)?.pickup_address : isRideTrip ? (activeTrip as any)?.pickupAddress : '';
+  const fallbackPlaceName = isPassengerPickedUpStatus(activeTrip?.status)
+    ? getRideAddress(activeTrip as RideRequestRow | RideTrip | null, "dropoff")
+    : getRideAddress(activeTrip as RideRequestRow | RideTrip | null, "pickup");
     
   const sign = signEngineRef.current.getCurrentSign({
     snapshot: navigationSnapshot,
@@ -1307,25 +1493,21 @@ export default function RideProviderDashboard() {
     heading: carAnchor?.heading ?? driverHeading,
   });
   return {
-    icon: sign.icon as keyof typeof MaterialCommunityIcons.glyphMap,
+    sign: sign.kind,
+    icon: normalizeNavigationIcon(sign.icon),
     title: sign.primaryText,
-    road: sign.roadShield ? `${sign.roadShield}  ${sign.roadName}` : sign.roadName,
+    road: sign.roadName,
+    roadShield: sign.roadShield,
     distance: sign.distanceText,
     laneText: sign.laneText,
-    laneIcons: sign.laneIcons as (keyof typeof MaterialCommunityIcons.glyphMap)[],
-    nextIcon: sign.nextIcon as keyof typeof MaterialCommunityIcons.glyphMap | null,
+    laneIcons: (sign.laneIcons?.length ? sign.laneIcons : [sign.icon]).map(normalizeNavigationIcon),
+    nextIcon: sign.nextIcon ? normalizeNavigationIcon(sign.nextIcon) : null,
+    nextSign: sign.nextKind,
+    nextInstruction: sign.nextText,
+    nextDistance: sign.nextDistanceText,
     nextRoadName: sign.nextRoadName,
   };
 }, [navigationSnapshot, navigationRoute, carAnchor?.navigationPosition, carAnchor?.heading, driverPoint, targetPoint, activeTrip, distanceToTarget, driverHeading]);
-  const idleNavigationInfo = navigationSnapshot?.idleNavigation || null;
-  const showIdleCruiseMode =
-    !dashboardOpen &&
-    !!activeTrip &&
-    idleNavigationInfo?.displayMode === "idle_cruise";
-  const showIdleMiniMapMode =
-    !dashboardOpen &&
-    !!activeTrip &&
-    idleNavigationInfo?.displayMode === "idle_minimap";
 
   const activeTripDistanceKm = useMemo(() => {
     if (!pickupPoint || !dropoffPoint) return null;
@@ -1333,6 +1515,7 @@ export default function RideProviderDashboard() {
   }, [pickupPoint, dropoffPoint]);
 
   const tripRoute = useMemo(() => {
+    if (navigationRoute?.provider === "fallback" || navigationRoute?.provider === "mock") return [];
     if (navigationRoute?.coords?.length > 1) return navigationRoute.coords;
     if (navigationRoute?.remainingCoords?.length > 1) return navigationRoute.remainingCoords;
     return [];
@@ -1342,11 +1525,9 @@ export default function RideProviderDashboard() {
     return routeRendererRef.current.renderRoute({
       route: navigationRoute,
       routeCoords: tripRoute,
-      anchorPosition:
-        carAnchor?.routeStartPosition ||
-        carAnchor?.markerPosition ||
-        driverMarkerPoint ||
-        driverPoint,
+      // The displayed route must begin at the same fixed point as the car: raw phone GPS.
+      // Road matching may calculate progress but may never move the route origin ahead of the car.
+      anchorPosition: driverPoint || driverMarkerPoint,
       zoom: mapZoom,
       trafficLevel: navigationRoute?.trafficLevel,
       showTraveledRoute: false,
@@ -1354,6 +1535,14 @@ export default function RideProviderDashboard() {
   }, [navigationRoute, tripRoute, carAnchor?.routeStartPosition, carAnchor?.markerPosition, driverMarkerPoint, driverPoint, mapZoom]);
 
   const splitRoute = useMemo(() => {
+    if (navigationRoute?.provider === "fallback" || navigationRoute?.provider === "mock") {
+      return {
+        traveled: [],
+        remaining: [],
+        strokes: renderedRoute.strokes,
+        colors: renderedRoute.colors,
+      };
+    }
     if (renderedRoute.remaining.length > 1) {
       return {
         traveled: renderedRoute.traveled,
@@ -1368,34 +1557,249 @@ export default function RideProviderDashboard() {
       strokes: renderedRoute.strokes,
       colors: renderedRoute.colors,
     };
-  }, [renderedRoute, tripRoute]);
+  }, [navigationRoute?.provider, renderedRoute, tripRoute]);
 
-  const activeTripStatus = normalizeStatus(activeTrip?.status);
-  const useNavigationCar =
-    navigationStarted ||
-    isDriverNavigationStatus(activeTripStatus);
-
-  const attachMapRefs = useCallback(() => {
-    if (mapRef.current && markerRef.current && routeLineRef.current) {
-      mapControllerRef.current.attachMap(mapRef.current, markerRef.current, routeLineRef.current);
-    }
-  }, []);
+  const activeTripStatus = normalizeRidePhase(activeTrip?.status);
 
   useEffect(() => {
-    attachMapRefs();
-  }, [attachMapRefs, mapRef.current, markerRef.current, routeLineRef.current]);
+    const manager = layerManagerRef.current;
+    const routeMayRender =
+      navigationStarted &&
+      navigationStartedRef.current &&
+      !!navigationRouteRef.current &&
+      !isTerminalTripStatus(activeTripStatus);
+
+    if (!routeMayRender) {
+      manager.clearLayer("driver-route");
+      manager.clearLayer("driver-maneuver-arrows");
+      manager.setPolylines("driver-route", []);
+      manager.setMarkers("driver-maneuver-arrows", []);
+      setMapLayers(manager.getRenderPackage());
+      return;
+    }
+
+    const remainingRoute = splitRoute.remaining;
+    const smoothedRoute = smoothDisplayRoute(remainingRoute, 32, 8);
+    // Visually join the route to the driver's exact GPS/car point. Never leave a gap
+    // or begin the route from a road-snapped point ahead of the vehicle.
+    const gpsOrigin = driverPointRef.current || driverMarkerPoint;
+    const displayRoute = gpsOrigin && smoothedRoute.length
+      ? [gpsOrigin, ...smoothedRoute.filter((point, index) =>
+          index > 0 || distanceKm(gpsOrigin, point) > 0.003
+        )]
+      : smoothedRoute;
+    const laneWidth = Math.max(Math.min(splitRoute.strokes.lane, 7), 5);
+    const bodyWidth = laneWidth + 1;
+    const edgeWidth = bodyWidth + 2;
+    const glowWidth = edgeWidth + 4;
+    const actionSegments = navigationStarted
+      ? actionSegmentsForSnapshot(displayRoute, navigationSnapshot, 72, 58)
+      : [];
+    const yellowDash = routePulse ? [4, 18] : NAV_ROUTE_DASH;
+
+    manager.setPolylines(
+      "driver-route",
+      displayRoute.length > 1
+        ? [
+            {
+              id: "driver-route-shadow-outline",
+              kind: "glow",
+              coordinates: displayRoute,
+              strokeWidth: glowWidth,
+              strokeColor: DRIVER_ROUTE_COLORS.glow,
+              zIndex: 18,
+            },
+            {
+              id: "driver-route-white-border",
+              kind: "glow",
+              coordinates: displayRoute,
+              strokeWidth: edgeWidth,
+              strokeColor: DRIVER_ROUTE_COLORS.edge,
+              zIndex: 19,
+            },
+            {
+              id: "driver-route-glass-body",
+              kind: "lane",
+              coordinates: displayRoute,
+              strokeWidth: bodyWidth,
+              strokeColor: DRIVER_ROUTE_COLORS.body,
+              zIndex: 20,
+            },
+            {
+              id: "driver-route-yellow-dash",
+              kind: "center",
+              coordinates: displayRoute,
+              strokeWidth: Math.max(laneWidth * 0.45, 3),
+              strokeColor: DRIVER_ROUTE_COLORS.lane,
+              lineDashPattern: yellowDash,
+              zIndex: 21,
+            },
+            {
+              id: "driver-route-glass-sheen",
+              kind: "custom" as const,
+              coordinates: displayRoute,
+              strokeWidth: Math.max(laneWidth * 0.22, 2),
+              strokeColor: "rgba(255,255,255,0.38)",
+              lineDashPattern: [3, 18],
+              zIndex: 22,
+            },
+            ...actionSegments.flatMap((segment) => {
+              // The maneuver sign must completely cover the light-brown route.
+              // Draw a wider blue foundation and then a crisp blue maneuver road/sign on top.
+              const signBaseWidth = Math.max(glowWidth + 3, laneWidth + 8);
+              const signWidth = Math.max(edgeWidth + 2, laneWidth + 5);
+              const arrowHead = maneuverArrowHead(
+                segment.coordinates,
+                Math.max(14, laneWidth * 2.65),
+              );
+
+              const maneuverLine = (id: string, coordinates: Point[], width: number, zIndex: number) => ({
+                id,
+                kind: "maneuver-sign" as const,
+                coordinates,
+                strokeWidth: width,
+                strokeColor: DRIVER_ROUTE_COLORS.maneuver,
+                zIndex,
+              });
+
+              return [
+                maneuverLine(
+                  `driver-action-road-sign-base-${segment.id}`,
+                  segment.coordinates,
+                  signBaseWidth,
+                  29,
+                ),
+                maneuverLine(
+                  `driver-action-road-sign-${segment.id}`,
+                  segment.coordinates,
+                  signWidth,
+                  30,
+                ),
+                ...(arrowHead
+                  ? [
+                      maneuverLine(
+                        `driver-action-road-sign-left-base-${segment.id}`,
+                        arrowHead.left,
+                        signBaseWidth,
+                        30,
+                      ),
+                      maneuverLine(
+                        `driver-action-road-sign-right-base-${segment.id}`,
+                        arrowHead.right,
+                        signBaseWidth,
+                        30,
+                      ),
+                      maneuverLine(
+                        `driver-action-road-sign-left-${segment.id}`,
+                        arrowHead.left,
+                        signWidth,
+                        31,
+                      ),
+                      maneuverLine(
+                        `driver-action-road-sign-right-${segment.id}`,
+                        arrowHead.right,
+                        signWidth,
+                        31,
+                      ),
+                    ]
+                  : []),
+              ];
+            }),
+          ]
+        : [],
+    );
+
+    // The maneuver sign is the route geometry itself, including its arrowhead.
+    // A generic icon would lose the real left/right/merge/exit/U-turn shape.
+    manager.setMarkers("driver-maneuver-arrows", []);
+  }, [
+    navigationStarted,
+    navigationRoute,
+    activeTripStatus,
+    navigationSnapshot,
+    routePulse,
+    splitRoute.remaining,
+    splitRoute.strokes.lane,
+  ]);
+
+  useEffect(() => {
+    if (!splitRoute.remaining.length) return;
+    const timer = setInterval(() => setRoutePulse((value) => !value), 650);
+    return () => clearInterval(timer);
+  }, [splitRoute.remaining.length]);
+
+  // The car always uses the real GPS/travel heading. React Native Maps applies
+  // Marker rotation in map coordinates when `flat` is enabled. The navigation
+  // camera uses the same heading as its bearing, so the car appears upright on
+  // screen while the map and route rotate beneath it. Never force this to 0: that
+  // would lock the car to map north and make it swing with the map.
+  const displayedCarHeading = normalizeHeadingValue(
+    nativeMapGpsHeading ?? carAnchor?.heading ?? driverHeading ?? 0,
+  );
+
+  useEffect(() => {
+    const manager = layerManagerRef.current;
+
+    manager.setMarkers("driver-trip-pins", [
+      ...(pickupPoint
+        ? [
+            {
+              id: "driver-pickup",
+              kind: "pickup",
+              coordinate: pickupPoint,
+              title: "Pickup",
+              zIndex: 40,
+            },
+          ]
+        : []),
+      ...(dropoffPoint
+        ? [
+            {
+              id: "driver-dropoff",
+              kind: "dropoff",
+              coordinate: dropoffPoint,
+              title: "Drop-off",
+              zIndex: 41,
+            },
+          ]
+        : []),
+    ]);
+
+    // The driver's own GPS marker is rendered once, directly by MapView below.
+    // Route/status layer rebuilds must never own or remove the GPS marker.
+    manager.setMarkers("driver-car", []);
+  }, [
+    pickupPoint,
+    dropoffPoint,
+    driverMarkerPoint,
+    driverHeading,
+    navigationStarted,
+  ]);
+
+  const getSafeRouteStrokeColor = useCallback((line: any) => {
+    // Keep route colours, while maneuver overlays remain high-contrast white.
+    return line?.strokeColor || DRIVER_ROUTE_COLORS.body;
+  }, []);
 
   const renderMapPolyline = useCallback((line: any) => (
     <Polyline
-      key={line.id}
+      key={[
+        "route-diagnostic-v3",
+        line.id,
+        line.kind || "route",
+        getSafeRouteStrokeColor(line),
+        line.strokeWidth || 6,
+        JSON.stringify(line.lineDashPattern || []),
+      ].join("-")}
       coordinates={line.coordinates}
-      strokeWidth={line.strokeWidth || 6}
-      strokeColor={line.strokeColor || BLUE}
-      lineCap="round"
+              strokeWidth={line.strokeWidth || 6}
+              strokeColor={getSafeRouteStrokeColor(line)}
+              lineDashPattern={line.lineDashPattern}
+              lineCap="round"
       lineJoin="round"
       zIndex={line.zIndex || 1}
     />
-  ), []);
+  ), [getSafeRouteStrokeColor]);
    const renderMapMarker = useCallback((marker: any) => {
     if (!marker?.coordinate) return null;
 
@@ -1406,6 +1810,7 @@ export default function RideProviderDashboard() {
           coordinate={marker.coordinate} 
           title={marker.title || "Pickup"} 
           zIndex={marker.zIndex || 40}
+          tracksViewChanges={false}
         >
           <View style={styles.pickupPin}>
             <MaterialCommunityIcons name="map-marker" size={17} color="#ffffff" />
@@ -1421,6 +1826,7 @@ export default function RideProviderDashboard() {
           coordinate={marker.coordinate} 
           title={marker.title || "Drop-off"} 
           zIndex={marker.zIndex || 41}
+          tracksViewChanges={false}
         >
           <View style={styles.dropPin}>
             <MaterialCommunityIcons name="flag-checkered" size={16} color="#ffffff" />
@@ -1429,7 +1835,30 @@ export default function RideProviderDashboard() {
       );
     }
 
+
     if (marker.kind === "nearby_driver" || marker.kind === "live_driver") {
+      if (marker.kind === "live_driver") {
+        return (
+          <Marker
+            key={`marker-${marker.id}-driver`}
+            coordinate={marker.coordinate}
+            title={marker.title || "Driver"}
+            description={marker.description || undefined}
+            anchor={marker.anchor || { x: 0.5, y: 0.5 }}
+            flat
+            rotation={marker.kind === "live_driver" ? 0 : marker.heading || 0}
+            zIndex={marker.zIndex || 70}
+            tracksViewChanges={false}
+          >
+            <Image
+              source={require("../../../../../assets/images/berries-car-top-transparent.png")}
+              resizeMode="contain"
+              style={styles.liveDriverCarImage}
+            />
+          </Marker>
+        );
+      }
+
       let imageSource;
       let markerSize = styles.carImage;
       const markerContainerStyle =
@@ -1440,14 +1869,8 @@ export default function RideProviderDashboard() {
             : [styles.driverMapMarkerWrap, styles.driverMapMarkerWrapDefault];
 
       if (marker.kind === "nearby_driver") {
-        imageSource = require("../../../../../assets/images/berries-car-idle.png");
+        imageSource = require("../../../../../assets/images/berries-car-idle-transparent.png");
         markerSize = styles.carImageIdle;
-      } else if (marker.kind === "live_driver" && marker.isNavigating) {
-        imageSource = require("../../../../../assets/images/berries-car-navigation.png");
-        markerSize = styles.carImageNavigation;
-      } else {
-        imageSource = require("../../../../../assets/images/berries-car-top.png");
-        markerSize = styles.carImage;
       }
 
       return (
@@ -1458,8 +1881,9 @@ export default function RideProviderDashboard() {
           description={marker.description || undefined}
           anchor={marker.anchor || { x: 0.5, y: 0.5 }}
           flat
-          rotation={marker.heading || 0}
+          rotation={marker.kind === "live_driver" ? 0 : marker.heading || 0}
           zIndex={marker.zIndex || 70}
+          tracksViewChanges={false}
         >
           <View style={markerContainerStyle}>
             <Image
@@ -1478,11 +1902,12 @@ export default function RideProviderDashboard() {
         coordinate={marker.coordinate} 
         title={marker.title || undefined} 
         zIndex={marker.zIndex || 1} 
+        tracksViewChanges={false}
       />
     );
   }, []);
   const completedTrips = useMemo(() => {
-    return localTrips.filter((t) => normalizeStatus(t.status) === "completed");
+    return localTrips.filter((t) => normalizeRidePhase(t.status) === "completed");
   }, [localTrips]);
 
   const driverBalance = useMemo(() => {
@@ -1501,13 +1926,13 @@ export default function RideProviderDashboard() {
     [signedUrls, activeVehicle?.vehicle_front_photo_url],
   );
   const nextTripAction = useMemo(
-    () => getNextAction(activeTrip?.status),
+    () => {
+      const action = getRideNextAction(activeTrip?.status);
+      return action ? { label: action.label, nextStatus: action.nextPhase } : null;
+    },
     [activeTrip?.status],
   );
-
-  const driverCarMarkerAnchor = useNavigationCar
-    ? { x: 0.5, y: 0.5 }
-    : { x: 0.42, y: 0.28 };
+  const showCancelTripAction = nextTripAction?.nextStatus !== "completed";
 
   const fitCameraToPoints = useCallback(
     (owner: string, coords: Point[], padding: { top: number; left: number; right: number; bottom: number }) => {
@@ -1530,53 +1955,44 @@ export default function RideProviderDashboard() {
     [],
   );
 
+  // Reveal/focus always starts from the real phone GPS. Recenter is not required
+  // to make the driver visible; it is only a recovery action after manual panning.
   const focusMap = useCallback(() => {
     setTimeout(() => {
-      const anchor = carAnchorRef.current;
-      const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPointRef.current;
-      if (navigationStartedRef.current && point) {
-        navigationCamera(point, anchor?.heading ?? smoothedHeadingRef.current ?? driverHeading, 850, false);
-        return;
-      }
-      const coords = [point, pickupPoint, dropoffPoint].filter(Boolean) as Point[];
-      if (coords.length >= 2) {
-        fitCameraToPoints("provider-dashboard", coords, {
-          top: 125,
-          left: 45,
-          right: 45,
-          bottom: 170,
-        });
-      } else if (point) {
-        cameraDirectorRef.current.applyNavigationCamera(
-          {
-            position: point,
-            heading: 0,
-            speedMps: 0,
-            isNavigating: false,
-            routeCoords: [],
-            userZoom: 15.8,
-          },
-          true,
-        );
-      }
-    }, 180);
-  }, [pickupPoint, dropoffPoint, driverHeading, fitCameraToPoints]);
+      const point = driverPointRef.current || driverPoint;
+      if (!point) return;
+
+      followDriverRef.current = true;
+      setFollowingDriver(true);
+      navigationControlsEngineRef.current.recenter();
+      cameraDirectorRef.current.recenter();
+      liveSessionRef.current?.recenter();
+
+      const heading =
+        smoothedHeadingRef.current ??
+        carAnchorRef.current?.heading ??
+        driverHeading ??
+        0;
+
+      navigationCameraRef.current?.(point, heading, 550, true);
+    }, 120);
+  }, [driverPoint, driverHeading]);
 
   const navigationCamera = useCallback(
     (point: Point, heading: number, duration = 850, force = false) => {
       const anchor = carAnchorRef.current;
-      const cameraPosition = anchor?.cameraAnchorPosition || anchor?.markerPosition || point;
+      // The camera follows the real phone GPS. Route anchoring is only for route progress.
+      const cameraPosition = point;
       const cameraRoute = anchor?.remainingRouteCoords?.length > 1
         ? anchor.remainingRouteCoords
         : splitRoute.remaining.length > 1
           ? splitRoute.remaining
           : tripRoute;
-      const camera = cameraControlEngineRef.current.getCamera({
+      const cameraInput = {
         position: cameraPosition,
-        heading: anchor?.heading ?? heading,
+        heading: normalizeHeadingValue(heading),
         speedMps: smoothedSpeedRef.current || 0,
         distanceToNextManeuverMeters:
-          navigationSnapshotRef.current?.distanceToNextManeuverMeters ??
           navigationSnapshotRef.current?.distanceToStepMeters ??
           null,
         distanceToDestinationMeters:
@@ -1584,107 +2000,109 @@ export default function RideProviderDashboard() {
         routeCoords: cameraRoute,
         isNavigating: navigationStartedRef.current,
         userZoom: navigationControlsEngineRef.current.getPreferredZoom(mapZoom),
-      });
+        nextManeuverText:
+          navigationSnapshotRef.current?.currentStep?.instruction ||
+          navigationSnapshotRef.current?.currentInstruction?.instruction ||
+          navigationSnapshotRef.current?.instruction ||
+          null,
+      };
       const controls = navigationControlsEngineRef.current.getState();
       setNavigationControls(controls);
-      if (controls.bearingMode === "north") {
-        camera.heading = 0;
-      }
-      if (controls.mode === "overview") {
-        camera.mode = "overview";
-        camera.zoom = navigationControlsEngineRef.current.getPreferredZoom(camera.zoom || mapZoom);
-        camera.pitch = Math.min(camera.pitch || 60, 54);
-      }
-      setCameraControl(camera);
-      if ((camera.mode === "free" || navigationControlsEngineRef.current.getState().mode === "free") && !force) return;
-      if (!force && !cameraControlEngineRef.current.shouldAnimateCamera(650)) return;
-      cameraDirectorRef.current.applyNavigationCamera(
-        {
-          position: cameraPosition,
-          heading: camera.heading,
-          speedMps: smoothedSpeedRef.current || 0,
-          distanceToNextManeuverMeters:
-            navigationSnapshotRef.current?.distanceToNextManeuverMeters ??
-            navigationSnapshotRef.current?.distanceToStepMeters ??
-            null,
-          distanceToDestinationMeters:
-            navigationSnapshotRef.current?.distanceToDestinationMeters ?? null,
-          routeCoords: cameraRoute,
-          isNavigating: navigationStartedRef.current,
-          userZoom: camera.zoom,
-        },
-        force,
-      );
+      if (controls.mode === "free" && !force) return;
+
+      const camera = navigationEngineRef.current.cameraControl.getCamera(cameraInput);
+      // The car/GPS is the camera focus point. The map bearing and zoom may change,
+      // but the camera must not project the driver toward a screen edge.
+      const safeCamera = {
+        ...camera,
+        // Keep the GPS/car lower in the viewport by centering the camera ahead
+        // of the driver. The marker remains at the raw phone coordinate.
+        center: camera.center || cameraPosition,
+        carAnchor: camera.carAnchor || { x: 0.5, y: 0.72 },
+      };
+      const animationDuration = force ? 500 : camera.durationMs || duration;
+      cameraDirectorRef.current.animateCamera(safeCamera, animationDuration);
+      const now = Date.now();
+      cameraAnimationUntilRef.current = now + animationDuration + 120;
+      lastCameraFollowAtRef.current = now;
+      lastCameraFollowPointRef.current = cameraPosition;
+      lastCameraFollowHeadingRef.current = normalizeHeadingValue(heading);
+      setCameraControl(safeCamera);
     },
     [mapZoom, splitRoute.remaining, tripRoute],
   );
 
-  const returnFromIdleNavigation = useCallback(() => {
-    navigationEngineRef.current.onUserGesture();
-    navigationControlsEngineRef.current.recenter();
-    cameraControlEngineRef.current.recenter();
-    setNavigationSnapshot((prev: any) =>
-      prev
-        ? {
-            ...prev,
-            displayMode: "normal",
-            idleNavigation: {
-              ...(prev.idleNavigation || {}),
-              active: false,
-              displayMode: "normal",
-              blackScreen: false,
-              showMinimap: false,
-              dimMap: false,
-            },
-          }
-        : prev,
-    );
-    const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPointRef.current;
-    if (point) {
-      navigationCamera(point, anchor?.heading ?? smoothedHeadingRef.current ?? driverHeading, 700, true);
-    }
+  const followDriverCameraFromUpdate = useCallback((update: any, force = false) => {
+    if (!followDriverRef.current) return;
+
+    // Never accept a road-snapped camera center from the route engine.
+    // The raw phone GPS is the car; the camera rotates/moves the map beneath it.
+    const point = driverPointRef.current;
+    if (!point) return;
+    if (!force && !navigationEngineRef.current.shouldAnimateCamera(CAMERA_REFRESH_MS)) return;
+
+    const heading =
+      smoothedHeadingRef.current ||
+      update?.motion?.heading ||
+      driverHeading ||
+      0;
+
+    // Match the client camera: continuously feed the engine, but let its cadence
+    // and smoothing decide whether the map needs to move or can rest.
+    navigationCamera(point, heading, force ? 450 : 650, force);
   }, [driverHeading, navigationCamera]);
 
   const recenterMap = () => {
     followDriverRef.current = true;
-    const controls = navigationControlsEngineRef.current.recenter();
+    setFollowingDriver(true);
+    const controls = navigationEngineRef.current.recenter();
     setNavigationControls(controls);
-    cameraControlEngineRef.current.recenter();
-    const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPoint;
+    // ✅ FIX #2 / #3: Also recenter camera director and live session
+    cameraDirectorRef.current.recenter();
+    if (liveSessionRef.current) {
+      liveSessionRef.current.recenter();
+    }
+    const point = driverPointRef.current || driverMarkerPoint;
     if (!point) return;
-    
-    // Force the camera to animate immediately (bypassing the timer)
-    cameraDirectorRef.current.animateCamera(
-      {
-        center: point,
-        heading: anchor?.heading ?? driverHeading,
-        pitch: 68,
-        zoom: 17.25,
-      },
-      500 // Fast animation
+
+    navigationCamera(
+      point,
+      smoothedHeadingRef.current || driverHeading || 0,
+      850,
+      true,
     );
+  };
+
+  const toggleDriverVoice = () => {
+    setDriverVoiceEnabled((current) => {
+      const next = !current;
+      voiceAssistantRef.current.setEnabled(next);
+      if (next && navigationSnapshotRef.current?.isNavigating) {
+        voiceAssistantRef.current.speakCurrentInstruction(navigationSnapshotRef.current);
+      }
+      return next;
+    });
   };
 
   const toggleCompass = () => {
     followDriverRef.current = true;
-    const controls = navigationControlsEngineRef.current.toggleCompass();
+    const controls = navigationEngineRef.current.toggleCompass();
     setNavigationControls(controls);
-    cameraControlEngineRef.current.toggleCompass();
     const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPoint;
+    const point =
+      anchor?.markerPosition ||
+      driverPointRef.current ||
+      driverMarkerPoint;
     if (!point) return;
     navigationCamera(point, anchor?.heading ?? driverHeading, 750, true);
   };
 
   const toggleOverview = () => {
     followDriverRef.current = true;
-    const controls = navigationControlsEngineRef.current.toggleOverview();
+    const controls = navigationEngineRef.current.toggleOverview();
     setNavigationControls(controls);
-    cameraControlEngineRef.current.toggleOverview();
     const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPoint;
+    const point = anchor?.markerPosition || driverPoint;
     if (!point) return;
     navigationCamera(point, anchor?.heading ?? driverHeading, 900, true);
   };
@@ -1693,7 +2111,7 @@ export default function RideProviderDashboard() {
     const controls = navigationControlsEngineRef.current.zoomIn(mapZoom);
     setNavigationControls(controls);
     const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPoint;
+    const point = anchor?.markerPosition || driverPoint;
     if (!point) return;
     navigationCamera(point, anchor?.heading ?? driverHeading, 650, true);
   };
@@ -1702,28 +2120,39 @@ export default function RideProviderDashboard() {
     const controls = navigationControlsEngineRef.current.zoomOut(mapZoom);
     setNavigationControls(controls);
     const anchor = carAnchorRef.current;
-    const point = anchor?.cameraAnchorPosition || anchor?.markerPosition || driverPoint;
+    const point = anchor?.markerPosition || driverPoint;
     if (!point) return;
     navigationCamera(point, anchor?.heading ?? driverHeading, 700, true);
   };
 
   useEffect(() => {
     const targetKey = targetPoint
-      ? `${activeTrip?.id || "preview"}:${normalizeStatus(activeTrip?.status)}:${targetPoint.latitude.toFixed(6)},${targetPoint.longitude.toFixed(6)}`
+      ? `${activeTrip?.id || "preview"}:${normalizeRidePhase(activeTrip?.status)}:${targetPoint.latitude.toFixed(6)},${targetPoint.longitude.toFixed(6)}`
       : null;
-    if (isFinishedStatus(activeTrip?.status)) {
+    if (isTerminalTripStatus(activeTrip?.status)) {
       cleanupFinishedNavigation();
       return;
     }
     if (!activeTrip || !targetPoint || !provider?.id) return;
     if (currentNavigationTargetRef.current === targetKey && navigationRouteRef.current?.coords?.length > 1) return;
-    if (routeBuildLockRef.current) return;
+
+    // A status change can arrive while the previous route request is still in flight.
+    // Never let an older pickup-route response overwrite the newer drop-off route.
+    const buildGeneration = ++routeBuildGenerationRef.current;
     routeBuildLockRef.current = true;
     (async () => {
       try {
-        const start = driverPointRef.current || driverPoint || safeDriverPoint;
+        const start = driverPointRef.current || driverPoint;
+        if (!start) return;
         const route = await navigationEngineRef.current.buildRoute(start, targetPoint);
+        if (buildGeneration !== routeBuildGenerationRef.current) return;
+        const latestTarget = targetPointRef.current;
+        if (!latestTarget || !targetPoint || routeKey(latestTarget) !== routeKey(targetPoint)) return;
         if (route?.coords?.length > 1) {
+          if (!isRoadNavigationRoute(route)) {
+            clearRejectedRoute(route);
+            return;
+          }
           currentNavigationTargetRef.current = targetKey;
           navigationRouteRef.current = route;
           setNavigationRoute(route);
@@ -1732,28 +2161,38 @@ export default function RideProviderDashboard() {
           navigationStartedRef.current = shouldNavigate;
           if (shouldNavigate) {
             followDriverRef.current = true;
-            await startSilentNavigation(route);
-            navigationCamera(start, driverHeading, 600, true);
+            const didStart = await startSilentNavigation(route);
+            setNavigationStarted(didStart);
+            navigationStartedRef.current = didStart;
+            if (didStart) {
+              navigationCamera(start, driverHeading, 600, true);
+            }
           } else {
             followDriverRef.current = false;
             const controls = navigationControlsEngineRef.current.onUserGesture();
             setNavigationControls({ ...controls, showRecenter: true, isFollowing: false });
             setTimeout(() => {
-              fitCameraToPoints("provider-route-preview", route.coords, {
-                top: 135,
-                left: 45,
-                right: 45,
-                bottom: 175,
-              });
+              navigationCamera(start, driverHeading, 650, true);
             }, 220);
           }
         }
       } catch {
       } finally {
-        routeBuildLockRef.current = false;
+        if (buildGeneration === routeBuildGenerationRef.current) {
+          routeBuildLockRef.current = false;
+        }
       }
     })();
-  }, [activeTrip?.id, activeTrip?.status, targetPoint, provider?.id, driverPoint, driverHeading, navigationCamera, fitCameraToPoints]);
+  }, [activeTrip?.id, activeTrip?.status, targetPoint, provider?.id, driverPoint, driverHeading]);
+
+  // Keep callback refs in sync so route-building effect always reads latest
+  useEffect(() => {
+    navigationCameraRef.current = navigationCamera;
+  }, [navigationCamera]);
+
+  useEffect(() => {
+    fitCameraToPointsRef.current = fitCameraToPoints;
+  }, [fitCameraToPoints]);
 
   const closeDashboard = useCallback(() => {
     dashboardOpenRef.current = false;
@@ -1804,6 +2243,7 @@ export default function RideProviderDashboard() {
     if (locationWatcherRef.current) {
       locationWatcherRef.current.remove();
       locationWatcherRef.current = null;
+      locationWatchRequestIdRef.current = null;
     }
     if (batchTimerRef.current) {
       clearInterval(batchTimerRef.current);
@@ -1812,83 +2252,67 @@ export default function RideProviderDashboard() {
     locationBatchRef.current = null;
   }, []);
 
-  function speakNavigation(text: string) {
-    const clean = text.trim();
-    if (!clean) return;
-    if (lastVoiceTextRef.current === clean) return;
-    lastVoiceTextRef.current = clean;
-    Speech.stop();
-    Speech.speak(clean, {
-      language: "en-US",
-      pitch: 1.05,
-      rate: 1.0,
-    });
+  function isRoadNavigationRoute(route: any) {
+    const providerName = String(route?.provider || "");
+    return (
+      providerName === "google_routes" ||
+      providerName === "google_directions" ||
+      providerName === "google_navigation_sdk"
+    );
   }
 
-  function cleanVoiceTurnText(value?: string | null) {
-    const text = String(value || "").toLowerCase();
-    if (text.includes("arriv") || text.includes("destination")) return "your destination is ahead";
-    if (text.includes("u-turn") || text.includes("uturn")) return "make a U turn";
-    if (text.includes("sharp left")) return "make a sharp left";
-    if (text.includes("sharp right")) return "make a sharp right";
-    if (text.includes("slight left")) return "turn slightly left";
-    if (text.includes("slight right")) return "turn slightly right";
-    if (text.includes("keep left")) return "keep left";
-    if (text.includes("keep right")) return "keep right";
-    if (text.includes("merge left")) return "merge left";
-    if (text.includes("merge right") || text.includes("merge")) return "merge right";
-    if (text.includes("exit")) return text.includes("left") ? "take the exit on the left" : "take the exit on the right";
-    if (text.includes("roundabout")) return "enter the roundabout";
-    if (text.includes("left")) return "turn left";
-    if (text.includes("right")) return "turn right";
-    return "continue straight";
-  }
-
-  function makeBerriesVoiceInstruction(input: {
-    distanceMeters?: number | null;
-    instruction?: string | null;
-    nextInstruction?: string | null;
-    remainingToDestinationMeters?: number | null;
-  }) {
-    const meters = Number(input.distanceMeters || 0);
-    const remaining = Number(input.remainingToDestinationMeters || 0);
-    const turn = cleanVoiceTurnText(input.instruction);
-    const nextTurn = input.nextInstruction ? cleanVoiceTurnText(input.nextInstruction) : "";
-    if (remaining > 0 && remaining <= 180) {
-      if (turn.includes("left")) return "Turn left, then your destination will be on the left.";
-      if (turn.includes("right")) return "Turn right, then your destination will be on the right.";
-      return "Your destination is ahead.";
+  function clearRejectedRoute(route?: any) {
+    navigationRouteRef.current = null;
+    setNavigationRoute(null);
+    setNavigationStarted(false);
+    navigationStartedRef.current = false;
+    setRouteChoices([]);
+    setPendingNavigationRoute(null);
+    setPendingNavigationDestinationName(null);
+    currentNavigationTargetRef.current = null;
+    navigationEngineRef.current.stopNavigation?.();
+    layerManagerRef.current.clearLayer("driver-route");
+    layerManagerRef.current.setPolylines("driver-route", []);
+    setMapLayers(layerManagerRef.current.getRenderPackage());
+    const reason = String(route?.etaReason || route?.provider || "").trim();
+    if (reason) {
+      devWarn("[RideDriver] Rejected non-road route:", reason);
     }
-    const distanceText =
-      meters >= 950
-        ? `In ${Math.max(1, Math.round(meters / 1000))} kilometer${Math.round(meters / 1000) > 1 ? "s" : ""}`
-        : `In ${Math.max(20, Math.round(meters / 10) * 10)} meters`;
-    if (nextTurn && nextTurn !== turn && meters <= 250) {
-      return `${distanceText}, ${turn}. Then ${nextTurn}.`;
-    }
-    return `${distanceText}, ${turn}.`;
   }
 
   async function startSilentNavigation(route: any) {
     const engine: any = navigationEngineRef.current as any;
-    try {
-      if (engine?.navigation?.start) {
-        await engine.navigation.start(route, { voiceEnabled: false, silent: true });
-      } else if (engine?.start) {
-        await engine.start(route, { voiceEnabled: false, silent: true });
-      }
-      engine?.camera?.startFollowing?.();
-    } finally {
-      Speech.stop();
+    if (!isRoadNavigationRoute(route)) {
+      clearRejectedRoute(route);
+      Alert.alert(
+        "Road route unavailable",
+        route?.etaReason ||
+          "Google road routing did not return a drivable route. Check that Google Routes API or Directions API is enabled for this key.",
+      );
+      return false;
     }
+    // ✅ FIX #1: Use live session for proper reroute cooldowns, microtask batching,
+    // and camera transitions. The session wraps the engine with safeguards.
+    const liveSession = liveSessionRef.current;
+    liveSession.configure?.({
+      voiceEnabled: driverVoiceEnabled,
+      idleNavigationEnabled: false,
+      minUpdateIntervalMs: 450,
+      rerouteAfterOffRouteMs: 1800,
+      rerouteCooldownMs: 7000,
+    });
+    await liveSession.start(route);
+    return true;
   }
 
   function cleanupFinishedNavigation() {
+    // Invalidate every navigation owner before React can run another render effect.
     navigationStartedRef.current = false;
-    setNavigationStarted(false);
     navigationRouteRef.current = null;
     navigationSnapshotRef.current = null;
     currentNavigationTargetRef.current = null;
+
+    setNavigationStarted(false);
     setNavigationRoute(null);
     setNavigationSnapshot(null);
     setRouteChoices([]);
@@ -1896,35 +2320,24 @@ export default function RideProviderDashboard() {
     setPendingNavigationDestinationName(null);
     setCameraControl(null);
     setCarAnchor(null);
-    spokenMarksRef.current = {};
-    lastVoiceTextRef.current = "";
+    setRoutePulse(false);
+
     try {
-      Speech.stop();
+      liveSessionRef.current.stop?.();
       navigationEngineRef.current.stopNavigation?.();
       (navigationEngineRef.current as any).stop?.();
       carAnchorEngineRef.current.reset?.();
       navigationControlsEngineRef.current.reset?.();
-    } catch {}
-  }
 
-  function headingNameFromBearing(degrees?: number | null) {
-    const value = Number.isFinite(Number(degrees)) ? Number(degrees) : 0;
-    const directions = [
-      "north",
-      "northeast",
-      "east",
-      "southeast",
-      "south",
-      "southwest",
-      "west",
-      "northwest",
-    ];
-    const index = Math.round((((value % 360) + 360) % 360) / 45) % 8;
-    return directions[index];
-  }
-
-  function speakHeadingTo(fromPoint: Point, toPoint: Point, placeName?: string | null) {
-    speakNavigation("Start navigation. Follow the route.");
+      const manager = layerManagerRef.current;
+      manager.clearLayer("driver-route");
+      manager.clearLayer("driver-maneuver-arrows");
+      manager.setPolylines("driver-route", []);
+      manager.setMarkers("driver-maneuver-arrows", []);
+      setMapLayers(manager.getRenderPackage());
+    } catch (error) {
+      devWarn("[RideDriver] Navigation cleanup failed", error);
+    }
   }
 
   // --- ENTERPRISE: Process location update with Kalman Filter + Dead Reckoning ---
@@ -1942,97 +2355,130 @@ export default function RideProviderDashboard() {
     };
     const timestamp = location.timestamp || Date.now();
 
-    // Apply Kalman Filter
-    const smoothedLat = latFilterRef.current.update(rawPoint.latitude);
-    const smoothedLng = lngFilterRef.current.update(rawPoint.longitude);
-    const filteredPoint: Point = { latitude: smoothedLat, longitude: smoothedLng };
-
-    // Apply Dead Reckoning
-    const gpsHeading = typeof location.coords.heading === "number" && location.coords.heading >= 0
-      ? location.coords.heading
+    // The phone GPS coordinate is the visible car coordinate. Do not project or
+    // dead-reckon the marker onto a nearby road. Route matching is guidance only.
+    const reportedHeading = typeof location.coords.heading === "number" && location.coords.heading >= 0
+      ? normalizeHeadingValue(location.coords.heading)
       : null;
-    const gpsSpeed = readableGpsSpeed(location.coords.speed, lastGpsSampleRef.current, filteredPoint, timestamp);
-    
-    const deadReckonedPoint = deadReckoningRef.current.update(
-      filteredPoint,
-      gpsHeading ?? smoothedHeadingRef.current,
-      gpsSpeed,
-      timestamp
-    );
+    const gpsSpeed = readableGpsSpeed(location.coords.speed, lastGpsSampleRef.current, rawPoint, timestamp);
+    const gpsPoint = rawPoint;
+    const previousGpsPoint = lastGpsSampleRef.current?.point || driverPointRef.current;
+    const movementHeading = previousGpsPoint && pointDistanceMeters(previousGpsPoint, gpsPoint) >= 1.2
+      ? bearingBetweenPoints(previousGpsPoint, gpsPoint)
+      : null;
+    // At driving speed, movement bearing is usually more stable than a noisy or
+    // temporarily stale compass heading. Route bearing is the final fallback.
+    const gpsHeading = gpsSpeed > 1.2
+      ? (movementHeading ?? reportedHeading)
+      : (reportedHeading ?? movementHeading);
 
-    // 🚨 LOG: Verify the driver is getting location updates
-    console.log("[Driver] Location update:", deadReckonedPoint);
-
-    // Send location to TripService
-    if (tripService && activeRequestIdRef.current) {
-      await tripService.updateDriverLocation(
-        deadReckonedPoint,
-        smoothedHeadingRef.current,
-        gpsSpeed
-      );
-    }
+    const hasActiveTripWriter =
+      !!tripService &&
+      !!activeRequestIdRef.current &&
+      tripService.isTripActive();
 
     // Update refs
-    rawDriverPointRef.current = deadReckonedPoint;
-    lastGpsSampleRef.current = { point: deadReckonedPoint, timestamp };
+    rawDriverPointRef.current = gpsPoint;
+    lastGpsSampleRef.current = { point: gpsPoint, timestamp };
 
     // Update smoothing refs
-    smoothedDriverPointRef.current = deadReckonedPoint;
+    smoothedDriverPointRef.current = gpsPoint;
     smoothedHeadingRef.current = gpsHeading ?? smoothedHeadingRef.current;
     smoothedSpeedRef.current = gpsSpeed;
 
-    // Update native map
-    mapControllerRef.current.updateMarker(deadReckonedPoint, smoothedHeadingRef.current);
+    // Process navigation. BerriesLiveNavigationSession is the sole owner of
+    // automatic rerouting; the engine only computes navigation state.
+    const navigationPosition = {
+      latitude: gpsPoint.latitude,
+      longitude: gpsPoint.longitude,
+      heading: gpsHeading,
+      speed: gpsSpeed,
+      accuracy,
+      timestamp,
+    };
+    const engineUpdate = navigationStartedRef.current
+      ? liveSessionRef.current.updatePosition(navigationPosition).lastUpdate ||
+        navigationEngineRef.current.updateNavigation(navigationPosition)
+      : navigationEngineRef.current.updateNavigation(navigationPosition);
 
-    // Batch location update (send every 5 seconds)
+    const motion = engineUpdate.motion;
+    const anchor = engineUpdate.anchor;
+    const engineSnapshot = engineUpdate.snapshot;
+    const rerouteJustHappened = !!engineUpdate.rerouteJustHappened;
+
+    // Preserve route progress from the engine, but force the visible/navigation
+    // marker back to the real phone GPS coordinate. Heading smoothing belongs to
+    // the navigation engine; the dashboard must not smooth it a second time.
+    const engineHeading = normalizeHeadingValue(
+      anchor.heading ?? anchor.routeBearing ?? gpsHeading ?? smoothedHeadingRef.current ?? 0,
+    );
+    smoothedHeadingRef.current = engineHeading;
+    const gpsHeadingForMap = engineHeading;
+    const gpsAnchor = {
+      ...anchor,
+      markerPosition: gpsPoint,
+      navigationPosition: gpsPoint,
+      heading: engineHeading,
+    };
+    carAnchorRef.current = gpsAnchor;
+    setCarAnchor(gpsAnchor);
+    setDriverPoint(gpsPoint);
+    setDriverHeading(gpsHeadingForMap);
+    driverPointRef.current = gpsPoint;
+
+    // Never block the visual GPS/camera loop on a network write.
+    if (hasActiveTripWriter && tripService) {
+      void tripService.updateDriverLocation(
+        gpsPoint,
+        gpsHeadingForMap,
+        gpsSpeed,
+      ).catch((error) => devWarn("Driver location write failed", error));
+    }
+
     locationBatchRef.current = {
-      point: deadReckonedPoint,
-      heading: smoothedHeadingRef.current,
+      point: gpsPoint,
+      heading: gpsHeadingForMap,
       speed: gpsSpeed,
       accuracy,
       timestamp,
     };
 
-    // Process navigation
-    const engineUpdate = navigationStartedRef.current
-      ? await navigationEngineRef.current.updateAndMaybeReroute({
-          latitude: deadReckonedPoint.latitude,
-          longitude: deadReckonedPoint.longitude,
-          heading: gpsHeading,
-          speed: gpsSpeed,
-          accuracy,
-          timestamp,
-        })
-      : navigationEngineRef.current.updateNavigation({
-          latitude: deadReckonedPoint.latitude,
-          longitude: deadReckonedPoint.longitude,
-          heading: gpsHeading,
-          speed: gpsSpeed,
-          accuracy,
-          timestamp,
-        });
-
-    const motion = engineUpdate.motion;
-    const anchor = engineUpdate.anchor;
-    const engineSnapshot = engineUpdate.snapshot;
-
-    carAnchorRef.current = anchor;
-    setCarAnchor(anchor);
-    setDriverPoint(deadReckonedPoint);
-    setDriverHeading(anchor.heading);
-    driverPointRef.current = deadReckonedPoint;
-
     if (!gpsReady) setGpsReady(true);
-
-    // Update route natively
-    if (engineSnapshot.remainingRouteCoords) {
-      mapControllerRef.current.updateRoute(engineSnapshot.remainingRouteCoords, mapZoom);
-    }
 
     // Navigation snapshot
     if (navigationStartedRef.current && navigationRouteRef.current && targetPointRef.current) {
       setNavigationSnapshot(engineSnapshot);
-      if (anchor.remainingRouteCoords?.length > 1) {
+      if (rerouteJustHappened) {
+        const latestRoute =
+          (engineSnapshot as any)?.route ||
+          (navigationEngineRef.current as any).getRoute?.() ||
+          navigationRouteRef.current;
+        if (latestRoute) {
+          const nextRoute = {
+            ...latestRoute,
+            remainingCoords:
+              anchor.remainingRouteCoords?.length > 1
+                ? anchor.remainingRouteCoords
+                : latestRoute.remainingCoords || latestRoute.coords || [],
+            traveledCoords: anchor.traveledRouteCoords || [],
+          };
+          navigationRouteRef.current = nextRoute;
+          setNavigationRoute(nextRoute);
+        }
+        // Preserve the driver's camera choice during rerouting. If the driver
+        // manually explored the map, remain in free mode until Recenter is pressed.
+        if (followDriverRef.current) {
+          const camPt = driverPointRef.current;
+          if (camPt) {
+            navigationCamera(
+              camPt,
+              smoothedHeadingRef.current || driverHeading || 0,
+              600,
+              true,
+            );
+          }
+        }
+      } else if (anchor.remainingRouteCoords?.length > 1) {
         setNavigationRoute((prev: any) =>
           prev ? { ...prev, remainingCoords: anchor.remainingRouteCoords, traveledCoords: anchor.traveledRouteCoords } : prev
         );
@@ -2041,9 +2487,63 @@ export default function RideProviderDashboard() {
 
     // Camera follow
     if (followDriverRef.current && navigationStartedRef.current) {
-      navigationCamera(deadReckonedPoint, anchor.heading, 850);
+      followDriverCameraFromUpdate(engineUpdate, rerouteJustHappened);
     }
-  }, [navigationCamera, mapZoom, gpsReady, tripService, activeRequestIdRef, readableGpsSpeed, latFilterRef, lngFilterRef, deadReckoningRef, smoothedHeadingRef, smoothedSpeedRef, mapControllerRef, navigationStartedRef, navigationEngineRef, navigationRouteRef, targetPointRef, navigationSnapshotRef, followDriverRef]);
+  }, [followDriverCameraFromUpdate, mapZoom, gpsReady, tripService, activeRequestIdRef, readableGpsSpeed, latFilterRef, lngFilterRef, deadReckoningRef, smoothedHeadingRef, smoothedSpeedRef, navigationStartedRef, navigationEngineRef, navigationRouteRef, targetPointRef, navigationSnapshotRef, followDriverRef]);
+
+  // Client-style camera guardian: keep checking that the phone GPS/car is in a
+  // valid navigation view. It animates only when movement, heading, or stale
+  // camera state requires correction; otherwise it rests and waits for motion.
+  useEffect(() => {
+    if (cameraWatchdogTimerRef.current) {
+      clearInterval(cameraWatchdogTimerRef.current);
+      cameraWatchdogTimerRef.current = null;
+    }
+
+    cameraWatchdogTimerRef.current = setInterval(() => {
+      if (!followDriverRef.current) return;
+      if (Date.now() < cameraAnimationUntilRef.current) return;
+
+      const point = driverPointRef.current;
+      if (!point) return;
+
+      const heading = normalizeHeadingValue(
+        smoothedHeadingRef.current || driverHeading || 0,
+      );
+      const previousPoint = lastCameraFollowPointRef.current;
+      const movedMeters = previousPoint
+        ? pointDistanceMeters(previousPoint, point)
+        : Number.POSITIVE_INFINITY;
+      const turnedDegrees = Math.abs(
+        headingDelta(lastCameraFollowHeadingRef.current, heading),
+      );
+      const staleMs = Date.now() - lastCameraFollowAtRef.current;
+
+      const navigationNeedsRecovery =
+        navigationStartedRef.current && staleMs > 2600;
+      const dashboardNeedsInitialPosition =
+        !navigationStartedRef.current && staleMs > 2200;
+      const viewChanged = movedMeters > 1.2 || turnedDegrees > 2.5;
+
+      if (!viewChanged && !navigationNeedsRecovery && !dashboardNeedsInitialPosition) {
+        return;
+      }
+
+      navigationCamera(
+        point,
+        heading,
+        navigationNeedsRecovery ? 500 : 650,
+        navigationNeedsRecovery || dashboardNeedsInitialPosition,
+      );
+    }, 700);
+
+    return () => {
+      if (cameraWatchdogTimerRef.current) {
+        clearInterval(cameraWatchdogTimerRef.current);
+        cameraWatchdogTimerRef.current = null;
+      }
+    };
+  }, [driverHeading, navigationCamera]);
 
   // --- ENTERPRISE: Batch sender (every 5 seconds) ---
   const startBatchSender = useCallback((providerId: string, requestId?: string | null) => {
@@ -2064,13 +2564,14 @@ export default function RideProviderDashboard() {
 
       // Clear batch after sending
       locationBatchRef.current = null;
-    }, 5000);
+    }, requestId ? 7000 : 15000);
   }, []);
 
   const startLiveLocationWatch = useCallback(
     async (providerId: string, requestId?: string | null) => {
       stopLiveLocationWatch();
       activeRequestIdRef.current = requestId || null;
+      locationWatchRequestIdRef.current = requestId || null;
 
       try {
         const first = await getCurrentDriverPoint();
@@ -2091,13 +2592,24 @@ export default function RideProviderDashboard() {
         const firstAnchor = firstUpdate.anchor;
         navigationSnapshotRef.current = firstUpdate.snapshot;
         setNavigationSnapshot(firstUpdate.snapshot);
-        setCarAnchor(firstAnchor);
-        setDriverPoint(firstAnchor.markerPosition);
-        setDriverHeading(firstAnchor.heading);
-        driverPointRef.current = firstAnchor.markerPosition;
+
+        // The dashboard car is always the raw phone GPS point. A stopped
+        // navigation engine can return an empty/stale projected marker anchor,
+        // which was making the car disappear after completion or app opening.
+        const dashboardAnchor = {
+          ...firstAnchor,
+          markerPosition: first.point,
+          navigationPosition: first.point,
+          heading: first.heading ?? firstAnchor?.heading ?? 0,
+        };
+        carAnchorRef.current = dashboardAnchor;
+        setCarAnchor(dashboardAnchor);
+        setDriverPoint(first.point);
+        setDriverHeading(dashboardAnchor.heading);
+        driverPointRef.current = first.point;
+        lastVisibleDriverPointRef.current = first.point;
         setGpsReady(true);
 
-        mapControllerRef.current.updateMarker(firstAnchor.markerPosition, firstAnchor.heading);
 
         await saveProviderLiveLocation(
           providerId,
@@ -2110,24 +2622,27 @@ export default function RideProviderDashboard() {
 
       } catch {
         setGpsReady(true);
-        if (!driverPointRef.current) {
-          driverPointRef.current = safeDriverPoint;
-          setDriverPoint(safeDriverPoint);
-        }
       }
 
-      const watcher = await Location.watchPositionAsync(
+    const watcher = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
-          timeInterval: 1000,
-          distanceInterval: 2,
+          timeInterval: requestId ? 750 : 1200,
+          distanceInterval: requestId ? 1 : 2,
           mayShowUserSettingsDialog: true,
         },
         async (location) => {
           const currentProvider = providerRef.current;
           if (!currentProvider?.id) return;
 
-          await processLocationUpdate(location, currentProvider.id, requestId || null);
+          if (locationProcessingRef.current) return;
+
+          locationProcessingRef.current = true;
+          try {
+            await processLocationUpdate(location, currentProvider.id, requestId || null);
+          } finally {
+            locationProcessingRef.current = false;
+          }
         },
       );
 
@@ -2193,19 +2708,28 @@ export default function RideProviderDashboard() {
       const freshSince = new Date(
         Date.now() - REQUEST_VISIBLE_MINUTES * 60 * 1000,
       ).toISOString();
-      const { data, error } = await supabase
-        .from("berries_ride_requests")
-        .select("*")
-        .in("status", ["open", "searching"])
-        .is("accepted_provider_id", null)
-        .is("provider_id", null)
-        .is("driver_id", null)
-        .gte("created_at", freshSince)
-        .order("created_at", { ascending: false })
-        .limit(100);
-      if (error) throw error;
+      const buildRequestQuery = () =>
+        supabase
+          .from("berries_ride_requests")
+          .select("*")
+          .in("status", ["open", "searching"])
+          .is("accepted_provider_id", null)
+          .is("provider_id", null)
+          .is("driver_id", null)
+          .gte("created_at", freshSince)
+          .order("created_at", { ascending: false })
+          .limit(100);
+
+      const { data, error } = await buildRequestQuery();
+
+      if (error) {
+        devWarn("[DriverDashboard] Could not load nearby ride requests:", error);
+        setLocalRequests([]);
+        return;
+      }
       const nearby = ((data || []) as RideRequestRow[])
         .map((request) => {
+          if (!requestMatchesProviderScope(request, currentProvider)) return null;
           if (!isFreshOpenRequest(request)) return null;
           const pickup = getPoint(request.pickup_lat, request.pickup_lng);
           if (!pickup || !currentPoint) return null;
@@ -2223,9 +2747,64 @@ export default function RideProviderDashboard() {
       visibleNearby.sort(
         (a, b) => Number(a.distance_km || 999) - Number(b.distance_km || 999),
       );
+      const previousIds = new Set(localRequestsRef.current.map((request) => request.id));
+      const newlyVisibleRequest = visibleNearby.find(
+        (request) =>
+          !previousIds.has(request.id) &&
+          !notifiedRequestIdsRef.current[request.id],
+      );
+
+      if (newlyVisibleRequest) {
+        notifiedRequestIdsRef.current[newlyVisibleRequest.id] = true;
+        addRideRequest({
+          id: newlyVisibleRequest.id,
+          pickupAddress: newlyVisibleRequest.pickup_address || "",
+          dropoffAddress: newlyVisibleRequest.dropoff_address || "",
+          pickupLocation: {
+            latitude: newlyVisibleRequest.pickup_lat || 0,
+            longitude: newlyVisibleRequest.pickup_lng || 0,
+          },
+          dropoffLocation: {
+            latitude: newlyVisibleRequest.dropoff_lat || 0,
+            longitude: newlyVisibleRequest.dropoff_lng || 0,
+          },
+          estimatedFare: newlyVisibleRequest.estimated_fare || 0,
+          currency:
+            newlyVisibleRequest.currency ||
+            newlyVisibleRequest.estimated_currency ||
+            "TWD",
+          distanceKm: Number(newlyVisibleRequest.distance_km || 0),
+          paymentMethod:
+            (newlyVisibleRequest.payment_method as RidePaymentMethod) ||
+            "cash",
+          riderId:
+            newlyVisibleRequest.rider_id ||
+            newlyVisibleRequest.customer_user_id ||
+            "",
+          createdAt: newlyVisibleRequest.created_at || new Date().toISOString(),
+        });
+
+        if (!requestHandlerRef.current) {
+          requestHandlerRef.current = new RideRequestHandler();
+        }
+        const handler = requestHandlerRef.current;
+        handler.notify();
+        handler.startCountdown(
+          (seconds) => setRequestCountdown(seconds),
+          () => {
+            declinedRequestIdsRef.current[newlyVisibleRequest.id] = true;
+            setLocalRequests((prev) =>
+              prev.filter((item) => item.id !== newlyVisibleRequest.id),
+            );
+            removeRideRequest(newlyVisibleRequest.id);
+            setRequestCountdown(null);
+          },
+        );
+      }
+
       setLocalRequests(visibleNearby);
     },
-    [],
+    [addRideRequest, removeRideRequest],
   );
 
   const loadWallet = useCallback(async (providerId: string) => {
@@ -2235,7 +2814,11 @@ export default function RideProviderDashboard() {
       .eq("provider_id", providerId)
       .order("created_at", { ascending: false })
       .limit(1);
-    if (error) throw error;
+    if (error) {
+      devWarn("[DriverDashboard] Could not load driver wallet:", error);
+      setWallet(null);
+      return null;
+    }
     const nextWallet = ((data || [])[0] || null) as DriverWalletRow | null;
     setWallet(nextWallet);
     return nextWallet;
@@ -2290,9 +2873,47 @@ export default function RideProviderDashboard() {
         lastUpdated: new Date().toISOString(),
       });
     } catch (error) {
-      console.warn("[DriverEarnings] Failed to load earnings:", error);
+      devWarn("[DriverEarnings] Failed to load earnings:", error);
     }
   }, []);
+
+  const loadDriverTrips = useCallback(
+    async (providerId: string) => {
+      const { data, error } = await supabase
+        .from("berries_ride_requests")
+        .select("*")
+        .or(`provider_id.eq.${providerId},driver_id.eq.${providerId},accepted_provider_id.eq.${providerId}`)
+        .in("status", [...ACTIVE_RIDE_QUERY_STATUSES, "completed", "cancelled"])
+        .order("updated_at", { ascending: false })
+        .limit(40);
+
+      if (error) {
+        devWarn("[DriverDashboard] Could not load driver trips:", error);
+        setLocalTrips([]);
+        return [];
+      }
+
+      const rows = ((data || []) as RideRequestRow[]).filter((trip) => {
+        if (isTerminalTripStatus(trip.status)) return true;
+        return isUsableActiveRideItem(trip, providerId);
+      });
+
+      setLocalTrips(rows);
+
+      const activeRow =
+        rows.find((trip) => isUsableActiveRideItem(trip, providerId)) || null;
+      const activeRequestId = getLiveLocationRequestId(activeRow);
+      activeRequestIdRef.current = activeRequestId;
+      setRideActiveRequestId(activeRequestId);
+
+      if (!activeRow && storeTrip) {
+        clearFinishedRideStore();
+      }
+
+      return rows;
+    },
+    [clearFinishedRideStore, setRideActiveRequestId, storeTrip],
+  );
 
   const loadData = useCallback(
     async (showLoader = true) => {
@@ -2324,36 +2945,65 @@ export default function RideProviderDashboard() {
         setProvider(safeProvider);
         providerRef.current = safeProvider;
 
-        console.log("[Driver] Provider profile loaded:", safeProvider);
-
-        // Load wallet
-        const safeWallet = await loadWallet(safeProvider.id);
+        await loadWallet(safeProvider.id);
 
         // Load vehicle images
-        const { data: vehicleRows } = await supabase
+        const { data: vehicleRows, error: vehicleError } = await supabase
           .from("transport_vehicles")
           .select("*")
           .eq("provider_id", safeProvider.id)
           .order("created_at", { ascending: false });
 
+        if (vehicleError) {
+          devWarn("[DriverDashboard] Could not load vehicles:", vehicleError);
+        }
+
         const safeVehicles = (vehicleRows || []) as VehicleRow[];
         setVehicles(safeVehicles);
 
-        await loadImages(null, safeVehicles);
+        try {
+          await loadImages(null, safeVehicles);
+        } catch (imageError) {
+          devWarn("[DriverDashboard] Could not load vehicle images:", imageError);
+        }
 
         // Load driver earnings
         await loadDriverEarnings(safeProvider.id);
 
-        // Load nearby requests if online
-        if (safeProvider.is_available && !providerAccessBlocked) {
-          if (!locationWatcherRef.current) {
-            await startLiveLocationWatch(safeProvider.id, activeTrip?.id || null);
+        const loadedTrips = await loadDriverTrips(safeProvider.id);
+        const activeLoadedTrip =
+          loadedTrips.find((trip) =>
+            isUsableActiveRideItem(trip, safeProvider.id),
+          ) || null;
+        const liveRequestId = getLiveLocationRequestId(activeLoadedTrip);
+
+        // The driver's own GPS car must stay visible whenever this dashboard is open.
+        // Online/offline only controls receiving requests.
+        if (!providerAccessBlocked) {
+          try {
+            if (!locationWatcherRef.current || locationWatchRequestIdRef.current !== (liveRequestId || null)) {
+              await startLiveLocationWatch(safeProvider.id, liveRequestId);
+            }
+          } catch (watchError) {
+            devWarn("[DriverDashboard] Could not start live location watch:", watchError);
           }
-          await loadNearbyRequests(safeProvider);
+        }
+
+        if (safeProvider.is_available && !providerAccessBlocked) {
+          if (activeLoadedTrip) {
+            setLocalRequests([]);
+            clearRideRequests();
+          } else {
+            try {
+              await loadNearbyRequests(safeProvider);
+            } catch (nearbyError) {
+              devWarn("[DriverDashboard] Could not load nearby requests:", nearbyError);
+              setLocalRequests([]);
+            }
+          }
         } else {
           setLocalRequests([]);
           clearRideRequests();
-          stopLiveLocationWatch();
           if (safeProvider.is_available && providerAccessBlocked) {
             await supabase
               .from("transport_provider_profiles")
@@ -2367,7 +3017,10 @@ export default function RideProviderDashboard() {
           }
         }
       } catch (error: any) {
-        Alert.alert("Dashboard error", error?.message || "Could not load driver dashboard.");
+        Alert.alert(
+          "Dashboard error",
+          getReadableErrorMessage(error, "Could not load driver dashboard."),
+        );
       } finally {
         setRefreshing(false);
       }
@@ -2380,15 +3033,32 @@ export default function RideProviderDashboard() {
       stopLiveLocationWatch,
       clearRideRequests,
       loadDriverEarnings,
+      loadDriverTrips,
       providerAccessBlocked,
-      activeTrip?.id,
     ],
   );
 
+  const loadDataRef = useRef(loadData);
   useEffect(() => {
-    loadData(false);
+    loadDataRef.current = loadData;
+  }, [loadData]);
+
+  useEffect(() => {
+    if (initialLoadStartedRef.current) return;
+    initialLoadStartedRef.current = true;
+    loadDataRef.current(false);
     return () => stopLiveLocationWatch();
-  }, [loadData, stopLiveLocationWatch]);
+  }, [stopLiveLocationWatch]);
+
+  // Position the driver automatically as soon as the dashboard has a GPS fix.
+  // This must not depend on having a trip or an incoming request.
+  useEffect(() => {
+    if (initialFocusDoneRef.current) return;
+    if (!driverPoint || !provider?.id) return;
+    initialFocusDoneRef.current = true;
+    setTimeout(() => focusMap(), 350);
+  }, [driverPoint, provider?.id, focusMap]);
+
 
   useEffect(() => {
     if (!provider?.id || !provider.is_available || providerAccessBlocked) {
@@ -2403,6 +3073,7 @@ export default function RideProviderDashboard() {
     // 🚨 Define the handler INSIDE the useEffect to capture the latest state
     const handleNewRequest = (nextRow: RideRequestRow) => {
       if (!nextRow?.id) return;
+      if (!requestMatchesProviderScope(nextRow, provider)) return;
       
       // Check if already in list
       setLocalRequests((prev) => {
@@ -2442,17 +3113,20 @@ export default function RideProviderDashboard() {
       if (!requestHandlerRef.current) {
         requestHandlerRef.current = new RideRequestHandler();
       }
-      const handler = requestHandlerRef.current;
-      handler.notify();
-      handler.startCountdown(
-        (seconds) => setRequestCountdown(seconds),
-        () => {
-          setLocalRequests((prev) => prev.filter((item) => item.id !== nextRow.id));
-          removeRideRequest(nextRow.id);
-          setRequestCountdown(null);
-          Alert.alert("Request expired", "The ride request has expired.");
-        }
-      );
+      if (!notifiedRequestIdsRef.current[nextRow.id]) {
+        notifiedRequestIdsRef.current[nextRow.id] = true;
+        const handler = requestHandlerRef.current;
+        handler.notify();
+        handler.startCountdown(
+          (seconds) => setRequestCountdown(seconds),
+          () => {
+            declinedRequestIdsRef.current[nextRow.id] = true;
+            setLocalRequests((prev) => prev.filter((item) => item.id !== nextRow.id));
+            removeRideRequest(nextRow.id);
+            setRequestCountdown(null);
+          }
+        );
+      }
     };
 
     const channel = supabase
@@ -2494,7 +3168,7 @@ export default function RideProviderDashboard() {
             if (isActiveTripStatus(nextRow.status)) {
               activeRequestIdRef.current = nextRow.id;
             }
-            if (isFinishedStatus(nextRow.status) && activeRequestIdRef.current === nextRow.id) {
+            if (isTerminalTripStatus(nextRow.status) && activeRequestIdRef.current === nextRow.id) {
               activeRequestIdRef.current = null;
             }
             return;
@@ -2522,40 +3196,81 @@ export default function RideProviderDashboard() {
       .subscribe((status) => {
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           setTimeout(() => {
-            loadData(false).catch(() => {});
+            loadDataRef.current(false).catch(() => {});
           }, 1200);
         }
       });
 
     return () => {
+      if (requestHandlerRef.current) {
+        requestHandlerRef.current.stopCountdown();
+      }
       supabase.removeChannel(channel);
+    };
+  }, [
+    provider?.id,
+    provider?.city,
+    provider?.country_code,
+    provider?.service_area,
+    provider?.is_available,
+    providerAccessBlocked,
+    removeRideRequest,
+    clearRideRequests,
+    addRideRequest,
+  ]);
+
+  useEffect(() => {
+    if (
+      !provider?.id ||
+      !provider.is_available ||
+      providerAccessBlocked ||
+      !!activeTrip
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const pollRequests = async () => {
+      if (cancelled || !providerRef.current?.id || activeRequestIdRef.current) return;
+      await loadNearbyRequests(providerRef.current);
+    };
+
+    pollRequests().catch((error) => {
+      devWarn("[DriverDashboard] Request poll failed:", error);
+    });
+
+    const timer = setInterval(() => {
+      pollRequests().catch((error) => {
+        devWarn("[DriverDashboard] Request poll failed:", error);
+      });
+    }, REQUEST_POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
     };
   }, [
     provider?.id,
     provider?.is_available,
     providerAccessBlocked,
-    loadData,
-    removeRideRequest,
-    clearRideRequests,
-    addRideRequest,
-    removeRideRequest,
-    // 🚨 Add these to ensure the handler is recreated when they change
-    driverPointRef.current,
-    NEARBY_RADIUS_KM,
+    activeTrip?.id,
+    loadNearbyRequests,
   ]);
 
   useEffect(() => {
-    const watchRequestId = getLiveLocationRequestId(activeTrip);
-    if (!watchRequestId || !provider?.id || !provider.is_available) return;
-    if (activeRequestIdRef.current === watchRequestId) return;
+    if (!provider?.id || providerAccessBlocked) return;
+    const watchRequestId = getLiveLocationRequestId(activeTrip) || null;
+    if (locationWatcherRef.current && locationWatchRequestIdRef.current === watchRequestId) return;
     activeRequestIdRef.current = watchRequestId;
-    if (locationWatcherRef.current) {
-      startLiveLocationWatch(provider.id, watchRequestId).catch(() => {});
-    }
+    startLiveLocationWatch(provider.id, watchRequestId).catch((error) => {
+      devWarn("[DriverDashboard] GPS watcher restart failed:", error);
+    });
   }, [
     activeTrip,
     provider?.id,
     provider?.is_available,
+    providerAccessBlocked,
     startLiveLocationWatch,
   ]);
 
@@ -2564,35 +3279,60 @@ export default function RideProviderDashboard() {
     if (!tripService) return;
 
     const unsubscribe = tripService.on((event) => {
-      console.log("[TripService] Event:", event.type);
-      
       if (event.type === "eta_updated") {
-        // Update UI with new ETA
-        console.log("New ETA:", event.trip.eta);
+        return;
       }
       
       if (event.type === "fare_updated") {
-        // Update UI with new fare
-        console.log("New fare:", event.trip.fareDetails);
+        return;
       }
       
       if (event.type === "completed") {
-        console.log("Trip completed!");
-        // Handle completion
-        setCompletedTrip(event.trip as any);
+        const eventTrip = event.trip as any;
+        const visibleTrip = activeTripRef.current;
+        const requestId = String(
+          eventTrip?.requestId || getLiveLocationRequestId(visibleTrip) || "",
+        );
+        cleanupFinishedNavigation();
+        activeRequestIdRef.current = null;
+        if (provider?.id) {
+          startLiveLocationWatch(provider.id, null).catch(() => {});
+        }
+        if (completionOpenRef.current) return;
+        const completionTrip = {
+          ...(visibleTrip || {}),
+          ...eventTrip,
+          id: requestId,
+          estimated_fare:
+            visibleTrip?.estimated_fare ??
+            eventTrip?.estimatedFare ??
+            eventTrip?.fareDetails?.totalFare ??
+            0,
+          estimated_currency:
+            visibleTrip?.estimated_currency ??
+            eventTrip?.currency ??
+            eventTrip?.fareDetails?.currency ??
+            "TWD",
+        };
+        completionRequestIdRef.current = requestId || completionRequestIdRef.current;
+        completionOpenRef.current = true;
+        setCompletedTrip(completionTrip);
         setCompletionOpen(true);
       }
       
       if (event.type === "cancelled") {
-        console.log("Trip cancelled:", event.reason);
-        // Handle cancellation
+        cleanupFinishedNavigation();
+        activeRequestIdRef.current = null;
+        if (provider?.id) {
+          startLiveLocationWatch(provider.id, null).catch(() => {});
+        }
         openDashboard();
         setTab("incoming");
       }
     });
 
     return unsubscribe;
-  }, [tripService]);
+  }, [tripService, provider?.id, provider?.is_available, startLiveLocationWatch]);
 
   // --- ENTERPRISE: Auto-refresh earnings every 30 seconds ---
   useEffect(() => {
@@ -2687,14 +3427,14 @@ export default function RideProviderDashboard() {
           .eq("id", provider.id);
           
         if (error) {
-          console.error("Online update error:", error);
+          devWarn("Online update error:", error);
           throw error;
         }
         
         setRideOnline(true);
         
         // 🚨 Start watching the location
-        await startLiveLocationWatch(provider.id, activeTrip?.id || null);
+        await startLiveLocationWatch(provider.id, activeTripRequestId);
         await loadNearbyRequests({ ...provider, is_available: true });
         setTab("incoming");
         
@@ -2717,7 +3457,7 @@ export default function RideProviderDashboard() {
           .eq("id", provider.id);
           
         if (error) {
-          console.error("Offline update error:", error);
+          devWarn("Offline update error:", error);
           throw error;
         }
       }
@@ -2736,6 +3476,11 @@ export default function RideProviderDashboard() {
   async function acceptRequest(request: RideRequestRow) {
     try {
       if (!provider) return;
+      // A stale incoming-request render must never restart the lifecycle while a
+      // trip is already active (for example after Arrived while realtime settles).
+      // This also prevents an accidental Pick Up tap from being interpreted as
+      // Accept and sending arrived -> driver_to_pickup.
+      if (activeTripRef.current || tripService?.isTripActive()) return;
       if (acceptingId) return;
       if (!readyToWork) {
         Alert.alert(
@@ -2793,6 +3538,10 @@ export default function RideProviderDashboard() {
       
       activeRequestIdRef.current = request.id;
       await startLiveLocationWatch(provider.id, request.id);
+      await tripService.updateTripStatus(
+        "driver_to_pickup" as TripStatus,
+        "Driver started navigation to pickup",
+      );
       
       const pickup = getPickupPoint(request);
       if (pickup) {
@@ -2800,29 +3549,24 @@ export default function RideProviderDashboard() {
           current.point,
           pickup,
         );
-        navigationRouteRef.current = route;
-        setNavigationRoute(route);
-        setNavigationStarted(false);
-        navigationStartedRef.current = false;
-        followDriverRef.current = false;
-        const controls = navigationControlsEngineRef.current.onUserGesture();
-        setNavigationControls({ ...controls, showRecenter: true, isFollowing: false });
-        setTimeout(() => {
-          fitCameraToPoints("provider-route-preview", route.coords, {
-            top: 135,
-            left: 45,
-            right: 45,
-            bottom: 175,
-          });
-        }, 220);
+        if (!isRoadNavigationRoute(route)) {
+          clearRejectedRoute(route);
+        } else {
+          navigationRouteRef.current = route;
+          setNavigationRoute(route);
+          await activateNavigationRoute(route, request.pickup_address || "pickup address");
+        }
       }
       setLocalRequests((prev) => prev.filter((item) => item.id !== request.id));
       setLocalTrips((prev) => [
-        request as RideRequestRow,
+        {
+          ...(request as RideRequestRow),
+          status: "driver_to_pickup",
+          updated_at: new Date().toISOString(),
+        },
         ...prev.filter((item) => item.id !== request.id),
       ]);
       setRideActiveRequestId(request.id);
-      setRideStatus("accepted");
       closeDashboard();
     } catch (error: any) {
       Alert.alert(
@@ -2867,9 +3611,11 @@ export default function RideProviderDashboard() {
     }
   }
 
-  async function startNavigationMode(destination?: Point | null, destinationName?: string | null) {
-    spokenMarksRef.current = {};
-    lastVoiceTextRef.current = "";
+  async function startNavigationMode(
+    destination?: Point | null,
+    destinationName?: string | null,
+    options?: { autoActivate?: boolean },
+  ) {
     const finalTarget = destination || targetPoint;
     const currentPoint = driverPointRef.current || driverPoint;
     if (!currentPoint || !finalTarget) return;
@@ -2879,6 +3625,16 @@ export default function RideProviderDashboard() {
       finalTarget,
     );
 
+    if (!isRoadNavigationRoute(route)) {
+      clearRejectedRoute(route);
+      Alert.alert(
+        "Road route unavailable",
+        route?.etaReason ||
+          "Google did not return a drivable route for this trip. Please check the Google Routes/Directions API setup.",
+      );
+      return;
+    }
+
     const choices = navigationEngineRef.current.getRouteChoices(route);
     navigationRouteRef.current = route;
     setNavigationRoute(route);
@@ -2886,16 +3642,14 @@ export default function RideProviderDashboard() {
     setPendingNavigationRoute(route);
     setPendingNavigationDestinationName(destinationName || null);
 
-    if (choices.length <= 1) {
-      await activatePendingNavigationRoute();
+    if (options?.autoActivate || choices.length <= 1) {
+      await activateNavigationRoute(route, destinationName || null);
     }
   }
 
-  async function activatePendingNavigationRoute() {
-    if (!pendingNavigationRoute) return;
-    const route = pendingNavigationRoute;
+  async function activateNavigationRoute(route: any, destinationName?: string | null) {
+    if (!route) return;
     const currentPoint = driverPointRef.current || driverPoint;
-    const destinationName = pendingNavigationDestinationName;
 
     setRouteChoiceLoading(true);
     setRouteChoices([]);
@@ -2906,22 +3660,62 @@ export default function RideProviderDashboard() {
     setNavigationStarted(true);
     navigationStartedRef.current = true;
     followDriverRef.current = true;
+    setFollowingDriver(true);
 
     try {
-      await startSilentNavigation(route);
-      if (currentPoint) {
-        navigationCamera(currentPoint, driverHeading, 600);
-      }
-      if (currentPoint) {
-        speakHeadingTo(currentPoint, route.destination, destinationName);
+      const didStart = await startSilentNavigation(route);
+      setNavigationStarted(didStart);
+      navigationStartedRef.current = didStart;
+      if (didStart && currentPoint) {
+        const firstUpdate = (navigationEngineRef.current as any).updateNavigation?.({
+          latitude: currentPoint.latitude,
+          longitude: currentPoint.longitude,
+          heading: driverHeading,
+          speed: smoothedSpeedRef.current || 0,
+          timestamp: Date.now(),
+        });
+        if (firstUpdate?.snapshot) {
+          navigationSnapshotRef.current = firstUpdate.snapshot;
+          setNavigationSnapshot(firstUpdate.snapshot);
+          if (driverVoiceEnabled) {
+            voiceAssistantRef.current.setEnabled(true);
+            voiceAssistantRef.current.speakCurrentInstruction(firstUpdate.snapshot);
+          }
+        }
+        cameraDirectorRef.current.applyNavigationCamera(
+          {
+            position: currentPoint,
+            heading: driverHeading,
+            speedMps: smoothedSpeedRef.current || 0,
+            distanceToNextManeuverMeters:
+              firstUpdate?.snapshot?.distanceToStepMeters ??
+              null,
+            distanceToDestinationMeters:
+              firstUpdate?.snapshot?.distanceToDestinationMeters ??
+              route.distanceMeters ??
+              null,
+            routeCoords:
+              firstUpdate?.snapshot?.remainingRouteCoords?.length > 1
+                ? firstUpdate.snapshot.remainingRouteCoords
+                : route.coords || [],
+            isNavigating: true,
+            userZoom: 17.65,
+          },
+          true,
+        );
       }
     } finally {
       setRouteChoiceLoading(false);
     }
   }
 
-  async function chooseRouteAlternative(alternativeId: string) {
+  async function activatePendingNavigationRoute() {
     if (!pendingNavigationRoute) return;
+    await activateNavigationRoute(pendingNavigationRoute, pendingNavigationDestinationName);
+  }
+
+  async function chooseRouteAlternative(alternativeId: string) {
+    if (!pendingNavigationRoute || routeChoiceLoading) return;
     setRouteChoiceLoading(true);
     const baseRoute = pendingNavigationRoute;
     const selectedRoute =
@@ -2932,87 +3726,109 @@ export default function RideProviderDashboard() {
             alternativeId,
           );
 
-    setRouteChoices([]);
-    setPendingNavigationRoute(selectedRoute);
-    await activatePendingNavigationRoute();
+    await activateNavigationRoute(selectedRoute, pendingNavigationDestinationName);
+  }
+
+  async function startNavigationForTripStatus(
+    status: string,
+    trip: RideRequestRow | RideTrip,
+  ) {
+    const rideStatus = normalizeRidePhase(status);
+    if (rideStatus === "driver_to_pickup") {
+      const pickup = getPickupPoint(trip);
+      const address = getRideAddress(trip, "pickup") || "pickup address";
+      if (pickup) await startNavigationMode(pickup, address, { autoActivate: true });
+    }
+    if (
+      rideStatus === "picked_up" ||
+      rideStatus === "driver_to_dropoff"
+    ) {
+      const dropoff = getDropoffPoint(trip);
+      const address = getRideAddress(trip, "dropoff") || "destination";
+      if (dropoff) await startNavigationMode(dropoff, address, { autoActivate: true });
+    }
   }
 
   async function updateTripStatus(nextStatus: string) {
     try {
       if (!activeTrip || statusLockRef.current) return;
       statusLockRef.current = true;
-      setStatusSaving(nextStatus);
-      const currentStatus = normalizeStatus(activeTrip.status);
-      const allowed =
-        nextStatus === "driver_to_pickup"
-          ? ["accepted", "assigned"]
-          : nextStatus === "arrived"
-            ? ["driver_to_pickup", "accepted", "assigned"]
-            : nextStatus === "picked_up"
-              ? ["arrived"]
-              : nextStatus === "completed"
-                ? ["picked_up", "in_progress", "to_dropoff", "on_trip"]
-                : nextStatus === "cancelled"
-                  ? [
-                      "open",
-                      "searching",
-                      "accepted",
-                      "assigned",
-                      "driver_to_pickup",
-                      "arrived",
-                      "picked_up",
-                      "in_progress",
-                      "to_dropoff",
-                    ]
-                  : [];
-      if (allowed.length && !allowed.includes(currentStatus)) {
-        Alert.alert(
-          "Trip status",
-          "This trip has already moved to another step.",
-        );
+      const requestedStatus = normalizeRidePhase(nextStatus);
+      setStatusSaving(requestedStatus);
+      const currentStatus = normalizeRidePhase(activeTrip.status);
+
+      // Re-tap of the same status — navigation handled reactively by
+      // the useEffect watching activeTrip?.status / targetPoint changes.
+      if (currentStatus === requestedStatus) {
         return;
       }
 
-      // Use TripService to update status
+      // TripService owns transition validation and persistence. The dashboard
+      // only sends intent and displays the committed trip state.
       if (!tripService) {
         throw new Error("Trip service not initialized");
       }
 
-      const updatedTrip = await tripService.updateTripStatus(
-        nextStatus as TripStatus,
-        `Driver updated status to ${nextStatus}`
-      );
+      if (requestedStatus === "completed" && currentStatus === "picked_up") {
+        // Realtime request rows intentionally may still display picked_up while
+        // TripService is entering drop-off navigation. Bridge the hidden phase
+        // before completion so the database never receives picked_up -> completed.
+        await tripService.updateTripStatus(
+          "driver_to_dropoff" as TripStatus,
+          "Drop-off navigation confirmed before completion",
+        );
+        await tripService.updateTripStatus(
+          "completed" as TripStatus,
+          "Driver completed trip",
+        );
+      } else if (requestedStatus === "picked_up") {
+        // One driver action owns the whole pickup hand-off. Persist pickup first,
+        // then immediately enter drop-off navigation. There is no extra Start or
+        // Navigate-to-dropoff button in the UI.
+        await tripService.advancePickupToDropoff(
+          "Passenger picked up; drop-off navigation started",
+        );
+      } else {
+        await tripService.updateTripStatus(
+          requestedStatus as TripStatus,
+          `Driver updated status to ${requestedStatus}`,
+        );
+      }
 
-      setLocalTrips((prev) =>
-        prev.map((trip) => (trip.id === activeTrip.id ? updatedTrip as any : trip)),
-      );
-      setRideStatus(nextStatus as RideStatus);
-      
-      if (nextStatus === "driver_to_pickup") {
-        const pickup = getPickupPoint(activeTrip as RideRequestRow);
-        const address = (activeTrip as RideRequestRow)?.pickup_address || "pickup address";
-        if (pickup) await startNavigationMode(pickup, address);
+      const committedStatus = requestedStatus === "picked_up"
+        ? "driver_to_dropoff"
+        : requestedStatus;
+
+      // iOS can cache a custom marker view as an empty bitmap when the ride phase
+      // changes. Re-mount the same GPS-owned marker without changing its position.
+      if (committedStatus === "arrived" || committedStatus === "driver_to_dropoff") {
+        setDriverCarRenderEpoch((value) => value + 1);
       }
-      if (nextStatus === "arrived") {}
-      if (nextStatus === "picked_up") {
-        const dropoff = getDropoffPoint(activeTrip as RideRequestRow);
-        const address = (activeTrip as RideRequestRow)?.dropoff_address || "destination";
-        if (dropoff) await startNavigationMode(dropoff, address);
-      }
-      if (nextStatus === "completed" || nextStatus === "cancelled") {
+
+      if (committedStatus === "completed" || committedStatus === "cancelled") {
         cleanupFinishedNavigation();
         activeRequestIdRef.current = null;
-        if (provider?.id && provider.is_available) {
-          await startLiveLocationWatch(provider.id, null);
-        }
-        if (nextStatus === "completed") {
-          setCompletedTrip(activeTrip as RideRequestRow);
-          setCompletionOpen(true);
-        } else {
-          openDashboard();
-          setTab("incoming");
-        }
       }
+      const now = new Date().toISOString();
+      const localRequestId = activeTripRequestId || activeTrip.id;
+      setLocalTrips((prev) =>
+        prev.map((trip) =>
+          trip.id === localRequestId
+            ? {
+                ...trip,
+                status: committedStatus,
+                updated_at: now,
+                ...(committedStatus === "arrived" ? { arrived_at: now } : {}),
+                ...(committedStatus === "driver_to_dropoff" ? { picked_up_at: now } : {}),
+                ...(committedStatus === "completed" ? { completed_at: now } : {}),
+                ...(committedStatus === "cancelled" ? { cancelled_at: now } : {}),
+              }
+            : trip,
+        ),
+      );
+      
+      // Navigation is now driven reactively by the useEffect on
+      // activeTrip?.status -> targetPoint changes. No direct call here.
     } catch (error: any) {
       Alert.alert(
         "Trip update failed",
@@ -3028,46 +3844,101 @@ export default function RideProviderDashboard() {
     try {
       if (!completedTrip || !provider) return;
       setConfirmingPayment(true);
-      const fare = Number(completedTrip.estimated_fare || 0);
-      const paymentMethod = String(
-        completedTrip.payment_method || "cash",
-      ).toLowerCase();
+
+      const completedRequestId = completedTrip.id;
       const { data, error } = await supabase.rpc(
         "berries_driver_confirm_payment",
         {
-          p_request_id: completedTrip.id,
+          p_request_id: completedRequestId,
           p_provider_id: provider.id,
         },
       );
       if (error) throw error;
+
       const finalTrip = data as RideRequestRow;
+
+      // Close the confirmation UI first.
       setCompletionOpen(false);
+      completionOpenRef.current = false;
+      completionRequestIdRef.current = null;
       setCompletedTrip(null);
-      setLocalTrips((prev) =>
-        prev.map((trip) => (trip.id === completedTrip.id ? finalTrip : trip)),
-      );
-      setRideStatus("completed");
+
+      // Dispose every owner from the completed trip before creating the next
+      // dashboard session. This intentionally behaves like reopening the screen.
+      stopLiveLocationWatch();
+      cleanupFinishedNavigation();
+      activeTripRef.current = null;
       activeRequestIdRef.current = null;
-      setNavigationStarted(false);
-      navigationStartedRef.current = false;
-      setNavigationRoute(null);
-      navigationRouteRef.current = null;
-      setNavigationSnapshot(null);
+      locationWatchRequestIdRef.current = null;
+      targetPointRef.current = null;
+      currentNavigationTargetRef.current = null;
+      routeBuildGenerationRef.current += 1;
+      routeBuildLockRef.current = false;
+      statusLockRef.current = false;
+      locationProcessingRef.current = false;
+      locationBatchRef.current = null;
+
+      clearFinishedRideStore();
+      setRideActiveRequestId(null);
+      setLocalTrips((prev) =>
+        prev.map((trip) =>
+          trip.id === completedRequestId
+            ? { ...trip, ...finalTrip, status: "completed" }
+            : trip,
+        ),
+      );
+
+      // Clear cached native marker/map values. The remounted MapView will emit a
+      // fresh native blue-dot event and the car will be rebuilt from that source.
+      nativeMapGpsPointRef.current = null;
+      nativeMapGpsHeadingRef.current = null;
+      nativeLocationRenderAtRef.current = 0;
+      rawDriverPointRef.current = null;
+      smoothedDriverPointRef.current = null;
+      lastGpsSampleRef.current = null;
+      lastCameraFollowPointRef.current = null;
+      lastCameraFollowAtRef.current = 0;
+      initialFocusDoneRef.current = false;
+      setNativeMapGpsPoint(null);
+      setNativeMapGpsHeading(null);
+      setDriverPoint(null);
+      setCarAnchor(null);
+      carAnchorRef.current = null;
+      driverPointRef.current = null;
+
+      followDriverRef.current = true;
+      setFollowingDriver(true);
+      navigationControlsEngineRef.current.recenter();
+      cameraDirectorRef.current.recenter();
+
+      // Force both the native map and the custom car marker to mount as a brand
+      // new dashboard session rather than reusing the completed trip session.
+      setDriverCarRenderEpoch((value) => value + 1);
+      setDashboardSessionEpoch((value) => value + 1);
+      setTab("home");
+      closeDashboard();
+
+      // Acquire a fresh GPS fix before starting the new long-running watcher, so
+      // the car is visible immediately instead of waiting for the next callback.
+      const fresh = await getCurrentDriverPoint();
+      driverPointRef.current = fresh.point;
+      lastVisibleDriverPointRef.current = fresh.point;
+      nativeMapGpsPointRef.current = fresh.point;
+      nativeMapGpsHeadingRef.current = normalizeHeadingValue(fresh.heading);
+      smoothedHeadingRef.current = normalizeHeadingValue(fresh.heading);
+      smoothedSpeedRef.current = fresh.speed || 0;
+      setDriverPoint(fresh.point);
+      setDriverHeading(normalizeHeadingValue(fresh.heading));
+      setNativeMapGpsPoint(fresh.point);
+      setNativeMapGpsHeading(normalizeHeadingValue(fresh.heading));
+      setGpsReady(true);
+
+      await startLiveLocationWatch(provider.id, null);
       await loadNearbyRequests(provider);
-      setTab("incoming");
-      openDashboard();
-      router.replace({
-        pathname: "/company-stack/berries-services/ride/complete" as any,
-        params: {
-          requestId: completedTrip.id,
-          serviceType: "ride",
-          providerId: provider.id,
-          customerId: String((completedTrip as any).customer_user_id || (completedTrip as any).customer_id || (completedTrip as any).user_id || ""),
-          fare: String(completedTrip.estimated_fare || completedTrip.fare || completedTrip.total_amount || ""),
-          currency: String(completedTrip.estimated_currency || completedTrip.currency || ""),
-          returnTo: "/company-stack/berries-services/ride/provider/dashboard",
-        },
-      } as any);
+
+      // The new MapView also calls focusMap from onMapReady. This delayed call
+      // covers devices where the GPS watcher becomes ready after map mounting.
+      setTimeout(() => focusMap(), 350);
     } catch (error: any) {
       Alert.alert(
         "Payment failed",
@@ -3077,72 +3948,6 @@ export default function RideProviderDashboard() {
       setConfirmingPayment(false);
     }
   }
-
-  useEffect(() => {
-    if (!navigationStarted || !navigationSnapshot) return;
-    const distance = Number(
-      navigationSnapshot.distanceToNextManeuverMeters || 0,
-    );
-    const instruction = String(
-      navigationSnapshot.nextInstruction ||
-        navigationSnapshot.instruction ||
-        navigationSnapshot.currentInstruction?.instruction ||
-        navigationSnapshot.currentStep?.instruction ||
-        "",
-    ).trim();
-    const nextInstruction = String(
-      navigationSnapshot.nextStep?.instruction ||
-        navigationSnapshot.followingInstruction ||
-        "",
-    ).trim();
-    const remainingToDestinationMeters = Number(
-      navigationSnapshot.remainingDistanceMeters ||
-        navigationSnapshot.distanceToDestinationMeters ||
-        0,
-    );
-    if (!instruction || !distance) return;
-    const marks = [
-      {
-        key: "1000",
-        meters: 1000,
-        text: makeBerriesVoiceInstruction({
-          distanceMeters: 1000,
-          instruction,
-          nextInstruction,
-          remainingToDestinationMeters,
-        }),
-      },
-      {
-        key: "500",
-        meters: 500,
-        text: makeBerriesVoiceInstruction({
-          distanceMeters: 500,
-          instruction,
-          nextInstruction,
-          remainingToDestinationMeters,
-        }),
-      },
-      {
-        key: "100",
-        meters: 100,
-        text: makeBerriesVoiceInstruction({
-          distanceMeters: 100,
-          instruction,
-          nextInstruction,
-          remainingToDestinationMeters,
-        }),
-      },
-      { key: "now", meters: 35, text: cleanVoiceTurnText(instruction) },
-    ];
-    for (const mark of marks) {
-      const speakKey = `${navigationSnapshot.stepIndex || 0}-${mark.key}`;
-      if (distance <= mark.meters && !spokenMarksRef.current[speakKey]) {
-        spokenMarksRef.current[speakKey] = true;
-        speakNavigation(mark.text);
-        break;
-      }
-    }
-  }, [navigationStarted, navigationSnapshot]);
 
   if (!provider) {
     return (
@@ -3227,37 +4032,122 @@ export default function RideProviderDashboard() {
 
   return (
     <SafeAreaView style={styles.safe}>
-            <MapView
+      <MapView
+        key={`driver-dashboard-map-session-${dashboardSessionEpoch}`}
         ref={(ref) => {
+          mapRef.current = ref;
           cameraDirectorRef.current.attachMap(ref as any);
         }}
         style={styles.map}
         provider={PROVIDER_GOOGLE}
         initialRegion={makeRegion(pickupPoint)}
-        showsUserLocation
+        showsUserLocation={true}
+        onUserLocationChange={(event: any) => {
+          const coordinate = event?.nativeEvent?.coordinate;
+          const latitude = Number(coordinate?.latitude);
+          const longitude = Number(coordinate?.longitude);
+          if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+          const nativePoint = { latitude, longitude } as Point;
+          nativeMapGpsPointRef.current = nativePoint;
+          lastVisibleDriverPointRef.current = nativePoint;
+
+          const rawHeading = Number(coordinate?.heading);
+          const normalizedHeading =
+            Number.isFinite(rawHeading) && rawHeading >= 0
+              ? ((rawHeading % 360) + 360) % 360
+              : null;
+          if (normalizedHeading != null) {
+            nativeMapGpsHeadingRef.current = normalizedHeading;
+          }
+
+          // Native location events can arrive many times per second. Updating
+          // React state on every event forces the entire MapView to redraw and
+          // causes visible freezing/jumping. Limit visual state updates while
+          // retaining the newest native coordinate in refs.
+          const now = Date.now();
+          if (now - nativeLocationRenderAtRef.current >= 250) {
+            nativeLocationRenderAtRef.current = now;
+            setNativeMapGpsPoint(nativeMapGpsPointRef.current);
+            if (nativeMapGpsHeadingRef.current != null) {
+              setNativeMapGpsHeading(nativeMapGpsHeadingRef.current);
+            }
+          }
+        }}
         showsCompass={false}
         showsMyLocationButton={false}
+        toolbarEnabled={false}
+        rotateEnabled
         mapType="standard"
         customMapStyle={BERRIES_DRIVER_MAP_STYLE}
+        showsBuildings={false}
+        pitchEnabled
+        loadingEnabled
+        onMapReady={focusMap}
+        moveOnMarkerPress={false}
         onPress={closeSheetSmall}
         onPanDrag={() => {
+          // ✅ FIX #2 / #3: Mark free mode but camera director handles the gesture state.
+          // The followDriverRef is gated — but recenterMap() and reroutes will restore it.
           followDriverRef.current = false;
           cameraDirectorRef.current.onUserGesture();
+          navigationControlsEngineRef.current.onUserGesture();
           navigationEngineRef.current.onUserGesture();
+          if (liveSessionRef.current) {
+            liveSessionRef.current.onUserGesture();
+          }
           setFollowingDriver(false);
+          // Stay in free camera mode until the driver explicitly presses Recenter.
+          if (_panResumeTimerRef.current) {
+            clearTimeout(_panResumeTimerRef.current);
+            _panResumeTimerRef.current = null;
+          }
         }}
       >
         {/* 🚨 Wrap the polylines and markers in a safe fragment */}
         <>
           {mapLayers.polylines.map(renderMapPolyline)}
+          {dropoffPoint && isPassengerPickedUpStatus(activeTrip?.status) ? (
+            <Circle
+              center={dropoffPoint}
+              radius={80}
+              strokeColor="rgba(22,163,74,0.72)"
+              fillColor="rgba(34,197,94,0.16)"
+              strokeWidth={2}
+              zIndex={18}
+            />
+          ) : null}
           {mapLayers.markers.map(renderMapMarker)}
+          {driverMarkerPoint ? (
+            <Marker
+              key={`driver-gps-car-overlay-${driverCarRenderEpoch}`}
+              coordinate={driverMarkerPoint}
+              anchor={{ x: 0.5, y: 0.5 }}
+              flat
+              rotation={displayedCarHeading}
+              zIndex={9999}
+              tracksViewChanges
+            >
+              <View
+                style={styles.driverGpsCarOverlay}
+                pointerEvents="none"
+                collapsable={false}
+              >
+                <Image
+                  source={require("../../../../../assets/images/berries-car-top-transparent.png")}
+                  resizeMode="contain"
+                  style={styles.driverGpsCarOverlayImage}
+                />
+              </View>
+            </Marker>
+          ) : null}
         </>
       </MapView>
 
       {!gpsReady && !driverPoint ? (
-        <View style={styles.gpsWarningCard}>
+        <View style={styles.gpsWarningCard} pointerEvents="none">
           <MaterialCommunityIcons
-            name="crosshairs-question"s
+            name="crosshairs-question"
             size={16}
             color="#ffffff"
           />
@@ -3267,9 +4157,26 @@ export default function RideProviderDashboard() {
         </View>
       ) : null}
 
+      {/* 🚨 Driver Navigation Instruction Card - Google Maps Style */}
+      {navigationStarted && navigationSnapshot?.isNavigating ? (
+        <GoogleMapsInstructionCard
+          visible={navigationStarted && !!navigationSnapshot}
+          sign={maneuverInfo.sign}
+          distance={maneuverInfo.distance}
+          instruction={maneuverInfo.title}
+          roadName={maneuverInfo.road}
+          roadShield={maneuverInfo.roadShield}
+          laneGuidance={maneuverInfo.laneIcons}
+          laneText={maneuverInfo.laneText}
+          nextInstruction={maneuverInfo.nextInstruction || maneuverInfo.nextRoadName || undefined}
+          nextDistance={maneuverInfo.nextDistance || undefined}
+          nextSign={maneuverInfo.nextSign}
+        />
+      ) : null}
+
       {/* ENTERPRISE: Request Countdown Overlay */}
       {requestCountdown !== null && requestCountdown > 0 && (
-        <View style={styles.countdownOverlay}>
+        <View style={styles.countdownOverlay} pointerEvents="none">
           <View style={styles.countdownCard}>
             <Text style={styles.countdownTitle}>Request Expires In</Text>
             <Text style={styles.countdownNumber}>{requestCountdown}</Text>
@@ -3279,24 +4186,55 @@ export default function RideProviderDashboard() {
       )}
 
       <View style={styles.cameraControlsStack}>
-        <Pressable style={styles.cameraControlButton} hitSlop={10} onPress={toggleCompass}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={driverVoiceEnabled ? "Mute voice directions" : "Hear voice directions"}
+          style={[
+            styles.cameraControlButton,
+            driverVoiceEnabled ? styles.cameraControlButtonActive : null,
+          ]}
+          hitSlop={10}
+          onPress={toggleDriverVoice}
+        >
+          <MaterialCommunityIcons
+            name={driverVoiceEnabled ? "microphone" : "microphone-off"}
+            size={21}
+            color="#fff"
+          />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Toggle map compass"
+          style={[
+            styles.cameraControlButton,
+            navigationControls?.bearingMode === "north"
+              ? styles.cameraControlButtonActive
+              : null,
+          ]}
+          hitSlop={10}
+          onPress={toggleCompass}
+        >
           <MaterialCommunityIcons
             name={(navigationControls?.bearingMode || cameraControl?.bearingMode) === "north" ? "compass" : "navigation-variant"}
             size={21}
             color="#fff"
           />
         </Pressable>
-        {(navigationControls?.showRecenter || cameraControl?.showRecenter || !followDriverRef.current) ? (
-          <Pressable style={styles.cameraControlButtonPrimary} hitSlop={12} onPress={recenterMap}>
-            <MaterialCommunityIcons name="crosshairs-gps" size={22} color="#fff" />
-          </Pressable>
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Recenter driver map"
+          style={styles.cameraControlButtonPrimary}
+          hitSlop={12}
+          onPress={recenterMap}
+        >
+          <MaterialCommunityIcons name="crosshairs-gps" size={22} color="#fff" />
+        </Pressable>
       </View>
 
       {routeChoices.length > 1 && !navigationStarted ? (
         <View style={styles.routeChoiceOverlay}>
           <View style={styles.routeChoicePanel}>
-            <Text style={styles.routeChoiceTitle}>Choose your route</Text>
+            <Text style={styles.routeChoiceTitle}>Choose one of 3 routes</Text>
             <Text style={styles.routeChoiceSubtitle} numberOfLines={2}>
               Review the available route options, traffic, and distance before you start.
             </Text>
@@ -3331,114 +4269,9 @@ export default function RideProviderDashboard() {
               onPress={() => chooseRouteAlternative("primary")}
             >
               <Text style={styles.routeChoiceButtonText}>
-                {routeChoiceLoading ? "Starting route…" : "Start fastest route"}
+                {routeChoiceLoading ? "Starting navigation..." : "Navigate fastest route"}
               </Text>
             </Pressable>
-          </View>
-        </View>
-      ) : null}
-
-      {showIdleCruiseMode ? (
-        <Pressable style={styles.driverIdleOverlay} onPress={returnFromIdleNavigation}>
-          <Text style={styles.driverIdleLabel}>BERRIES DRIVER SAFETY MODE</Text>
-          <View style={styles.driverIdleIconShell}>
-            <MaterialCommunityIcons name={maneuverInfo.icon} size={64} color="#ffffff" />
-          </View>
-          <Text style={styles.driverIdleDistance}>{maneuverInfo.distance}</Text>
-          <Text style={styles.driverIdleTitle} numberOfLines={2}>{maneuverInfo.title}</Text>
-          <Text style={styles.driverIdleRoad} numberOfLines={1}>{maneuverInfo.road}</Text>
-          <View style={styles.driverIdleStatsRow}>
-            <View style={styles.driverIdleStatBox}>
-              <Text style={styles.driverIdleStatValue}>
-                {idleNavigationInfo?.etaText || formatDurationFromSeconds(navigationSnapshot?.remainingDurationSeconds)}
-              </Text>
-              <Text style={styles.driverIdleStatLabel}>ETA</Text>
-            </View>
-            <View style={styles.driverIdleStatDivider} />
-            <View style={styles.driverIdleStatBox}>
-              <Text style={styles.driverIdleStatValue}>
-                {idleNavigationInfo?.remainingText || formatMeters(navigationSnapshot?.remainingDistanceMeters)}
-              </Text>
-              <Text style={styles.driverIdleStatLabel}>Remaining</Text>
-            </View>
-          </View>
-          <View style={styles.driverIdleLaneRow}>
-            {(maneuverInfo.laneIcons?.length ? maneuverInfo.laneIcons : [maneuverInfo.icon]).map((iconName, index) => (
-              <View key={`${String(iconName)}-${index}`} style={[styles.driverIdleLaneBox, index === 0 && styles.driverIdleLaneActive]}>
-                <MaterialCommunityIcons
-                  name={iconName}
-                  size={20}
-                  color={index === 0 ? "#ffffff" : "#94a3b8"}
-                />
-              </View>
-            ))}
-          </View>
-          <Text style={styles.driverIdleHint}>Tap anywhere to return to full map</Text>
-        </Pressable>
-      ) : null}
-
-      {showIdleMiniMapMode ? (
-        <Pressable style={styles.driverMiniMapPopup} onPress={returnFromIdleNavigation}>
-          <View style={styles.driverMiniMapHeader}>
-            <MaterialCommunityIcons name="map-marker-path" size={15} color="#bfdbfe" />
-            <Text style={styles.driverMiniMapLabel}>Maneuver soon</Text>
-          </View>
-          <View style={styles.driverMiniMapContent}>
-            <View style={styles.driverMiniMapSign}>
-              <MaterialCommunityIcons name={maneuverInfo.icon} size={32} color="#ffffff" />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.driverMiniMapDistance}>{maneuverInfo.distance}</Text>
-              <Text style={styles.driverMiniMapRoad} numberOfLines={1}>{maneuverInfo.road}</Text>
-              <Text style={styles.driverMiniMapLane} numberOfLines={1}>{maneuverInfo.laneText}</Text>
-            </View>
-          </View>
-        </Pressable>
-      ) : null}
-
-      {activeTrip && !showIdleCruiseMode ? (
-        <View style={styles.mapManeuverTopLeft}>
-          <View style={styles.laneSignsRow}>
-            {(maneuverInfo.laneIcons?.length ? maneuverInfo.laneIcons : [maneuverInfo.icon]).map((iconName, index) => (
-              <MaterialCommunityIcons
-                key={`${String(iconName)}-${index}`}
-                name={iconName}
-                size={index === 0 ? 27 : 23}
-                color={index === 0 ? "#ffffff" : "rgba(255,255,255,0.72)"}
-              />
-            ))}
-          </View>
-
-          <View style={styles.maneuverCompactTextWrap}>
-            <Text style={styles.maneuverCompactDistance}>{maneuverInfo.distance}</Text>
-            
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
-              {maneuverInfo.icon.startsWith("shield:") ? (
-                <View style={styles.roadShield}>
-                  <Text style={styles.shieldText}>
-                    {maneuverInfo.icon.replace("shield:", "")}
-                  </Text>
-                </View>
-              ) : (
-                <MaterialCommunityIcons 
-                  name={maneuverInfo.icon as any} 
-                  size={22} 
-                  color="#ffffff" 
-                  style={{ marginRight: 6 }}
-                />
-              )}
-              <Text style={styles.maneuverCompactRoad} numberOfLines={1}>
-                {maneuverInfo.road}
-              </Text>
-            </View>
-
-            {maneuverInfo.nextIcon && maneuverInfo.nextRoadName ? (
-              <View style={styles.maneuverThenRow}>
-                <Text style={styles.maneuverThenText}>Then</Text>
-                <MaterialCommunityIcons name={maneuverInfo.nextIcon} size={13} color="rgba(255,255,255,0.82)" />
-                <Text style={styles.maneuverThenRoad} numberOfLines={1}>{maneuverInfo.nextRoadName}</Text>
-              </View>
-            ) : null}
           </View>
         </View>
       ) : null}
@@ -3448,25 +4281,8 @@ export default function RideProviderDashboard() {
           <Pressable style={styles.openBubble} onPress={openDashboard}>
             <MaterialCommunityIcons name="close" size={28} color="#ffffff" />
           </Pressable>
-          <View style={styles.mapBottomCard}>
-            {activeTrip ? (
-              <View style={styles.tripStatsRow}>
-                <View style={styles.tripStatItem}>
-                  <Text style={styles.tripStatValue}>{etaFromKm(distanceToTarget)}</Text>
-                  <Text style={styles.tripStatLabel}>Arrival</Text>
-                </View>
-                <View style={styles.tripStatDivider} />
-                <View style={styles.tripStatItem}>
-                  <Text style={styles.tripStatValue}>{etaFromKm(distanceToTarget).replace(" min", "")}</Text>
-                  <Text style={styles.tripStatLabel}>Minutes</Text>
-                </View>
-                <View style={styles.tripStatDivider} />
-                <View style={styles.tripStatItem}>
-                  <Text style={styles.tripStatValue}>{formatKm(distanceToTarget)}</Text>
-                  <Text style={styles.tripStatLabel}>Distance</Text>
-                </View>
-              </View>
-            ) : (
+          <View style={activeTrip ? styles.mapActionOnlyCard : styles.mapBottomCard}>
+            {!activeTrip ? (
               <View style={styles.mapBottomTop}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.mapMini}>INCOMING REQUESTS</Text>
@@ -3494,19 +4310,22 @@ export default function RideProviderDashboard() {
   )}
 </Text>
               </View>
-            )}
+            ) : null}
             {activeTrip ? (
               <>
                 <View style={styles.tripQuickActions}>
                   {nextTripAction ? (
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={nextTripAction.label}
+                      hitSlop={{ top: 18, bottom: 18, left: 14, right: 14 }}
                       style={[
                         nextTripAction.nextStatus === "arrived"
                           ? styles.tripArrivedBtn
                           : nextTripAction.nextStatus === "completed"
                             ? styles.tripCompleteBtn
                             : styles.tripStartBtn,
-                        statusSaving ? { opacity: 0.6 } : null,
+                        statusSaving ? styles.tripActionSaving : null,
                       ]}
                       disabled={!!statusSaving}
                       onPress={() =>
@@ -3514,22 +4333,29 @@ export default function RideProviderDashboard() {
                       }
                     >
                       <Text style={styles.tripSmallText}>
-                        {nextTripAction.label}
+                        {statusSaving === nextTripAction.nextStatus
+                          ? "Updating…"
+                          : nextTripAction.label}
                       </Text>
                     </Pressable>
                   ) : null}
-                  <Pressable
-                    style={[
-                      styles.tripSmallBtnDanger,
-                      statusSaving ? { opacity: 0.6 } : null,
-                    ]}
-                    disabled={!!statusSaving}
-                    onPress={() => updateTripStatus("cancelled")}
-                  >
-                    <Text style={styles.tripSmallText}>
-                      {"Cancel"}
-                    </Text>
-                  </Pressable>
+                  {showCancelTripAction ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel trip"
+                      hitSlop={{ top: 18, bottom: 18, left: 14, right: 14 }}
+                      style={[
+                        styles.tripSmallBtnDanger,
+                        statusSaving ? styles.tripActionSaving : null,
+                      ]}
+                      disabled={!!statusSaving}
+                      onPress={() => updateTripStatus("cancelled")}
+                    >
+                      <Text style={styles.tripSmallText}>
+                        {statusSaving === "cancelled" ? "Cancelling…" : "Cancel"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </>
             ) : !providerAccessBlocked && localRequests[0] ? (
@@ -3762,73 +4588,6 @@ export default function RideProviderDashboard() {
               </View>
             ) : null}
 
-            {activeTrip ? (
-              <View style={styles.activeTripCard}>
-                <View style={styles.activeTripIcon}>
-                  <MaterialCommunityIcons
-                    name="navigation-variant-outline"
-                    size={18}
-                    color="#ffffff"
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.activeTripTitle}>
-                    Active Trip • {activeTrip.status}
-                  </Text>   
-                  <Text style={styles.activeTripSub} numberOfLines={1}>
-                    {String(
-                      'pickup_address' in activeTrip
-                        ? activeTrip.pickup_address ?? 'Pickup'
-                        : 'pickupAddress' in activeTrip
-                          ? activeTrip.pickupAddress ?? 'Pickup'
-                          : 'Pickup',
-                    )} to{' '}
-                    {String(
-                      'dropoff_address' in activeTrip
-                        ? activeTrip.dropoff_address ?? 'Destination'
-                        : 'dropoffAddress' in activeTrip
-                          ? activeTrip.dropoffAddress ?? 'Destination'
-                          : 'Destination',
-                    )}
-                  </Text>
-                  <View style={styles.tripQuickActions}>
-                    {nextTripAction ? (
-                      <Pressable
-                        style={[
-                          nextTripAction.nextStatus === "arrived"
-                            ? styles.tripArrivedBtn
-                            : nextTripAction.nextStatus === "completed"
-                              ? styles.tripCompleteBtn
-                              : styles.tripStartBtn,
-                          statusSaving ? { opacity: 0.6 } : null,
-                        ]}
-                        disabled={!!statusSaving}
-                        onPress={() =>
-                          updateTripStatus(nextTripAction.nextStatus)
-                        }
-                      >
-                        <Text style={styles.tripSmallText}>
-                          {nextTripAction.label}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                    <Pressable
-                      style={[
-                        styles.tripSmallBtnDanger,
-                        statusSaving ? { opacity: 0.6 } : null,
-                      ]}
-                      disabled={!!statusSaving}
-                      onPress={() => updateTripStatus("cancelled")}
-                    >
-                      <Text style={styles.tripSmallText}>
-                        {"Cancel"}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-              </View>
-            ) : null}
-
             {localRequests.length > 0 && !activeTrip ? (
               <Pressable
                 style={styles.incomingFloatCard}
@@ -3915,7 +4674,7 @@ export default function RideProviderDashboard() {
         <View style={styles.completionOverlay}>
           <View style={styles.completionCard}>
             <View style={styles.completionIcon}>
-              <MaterialCommunityIcons name="check" size={30} color="#ffffff" />
+              <MaterialCommunityIcons name="check-bold" size={30} color="#ffffff" />
             </View>
             <Text style={styles.completionTitle}>Trip Completed</Text>
             <Text style={styles.completionSub}>
@@ -4317,7 +5076,11 @@ function SettingsTab() {
         onPress={() => {}}
       />
       <ActionRow icon="car-cog" text="Vehicle settings" onPress={() => {}} />
-      <ActionRow icon="bell-outline" text="Notifications" onPress={() => {}} />
+      <ActionRow
+        icon="bell-outline"
+        text="Notifications"
+        onPress={() => router.push("/company-stack/berries-services/notifications" as any)}
+      />
       <ActionRow
         icon="shield-check-outline"
         text="Verification status"
@@ -4362,7 +5125,7 @@ function InfoRow({ label, value }: { label: string; value: string | number }) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: DARK },
   safePlain: { flex: 1, backgroundColor: DARK },
-  map: { ...StyleSheet.absoluteFillObject },
+  map: { ...StyleSheet.absoluteFillObject, backgroundColor: "#073555" },
 
   dashboardSheet: {
     position: "absolute",
@@ -4409,6 +5172,14 @@ const styles = StyleSheet.create({
     paddingBottom: 7,
     zIndex: 40,
     elevation: 40,
+  },
+  mapActionOnlyCard: {
+    position: "absolute",
+    left: 28,
+    right: 28,
+    bottom: Platform.OS === "ios" ? 26 : 18,
+    zIndex: 220,
+    elevation: 220,
   },
   routeChoiceOverlay: {
     position: "absolute",
@@ -4554,197 +5325,6 @@ const styles = StyleSheet.create({
   },
   mapAcceptText: { color: "#ffffff", fontSize: 11, fontWeight: "900" },
 
-  mapManeuverTopLeft: {
-    position: "absolute",
-    top: Platform.OS === "ios" ? 62 : 34,
-    left: 12,
-    width: 178,
-    minHeight: 78,
-    borderRadius: 18,
-    backgroundColor: "rgba(37,99,235,0.72)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.16)",
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    zIndex: 48,
-    elevation: 48,
-  },
-  driverMiniMapPopup: {
-    position: "absolute",
-    top: Platform.OS === "ios" ? 154 : 126,
-    left: 12,
-    right: 74,
-    borderRadius: 20,
-    backgroundColor: "rgba(15,23,42,0.88)",
-    borderWidth: 1,
-    borderColor: "rgba(147,197,253,0.28)",
-    padding: 10,
-    zIndex: 49,
-    elevation: 49,
-  },
-  roadShield: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
-    backgroundColor: "#1e40af",
-    borderWidth: 2,
-    borderColor: "#ffffff",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  shieldText: {
-    color: "#ffffff",
-    fontSize: 18,
-    fontWeight: "900",
-  },
-  driverMiniMapHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginBottom: 7,
-  },
-  driverMiniMapLabel: {
-    color: "#bfdbfe",
-    fontSize: 9,
-    fontWeight: "900",
-    letterSpacing: 0.4,
-    textTransform: "uppercase",
-  },
-  driverMiniMapContent: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  driverMiniMapSign: {
-    width: 50,
-    height: 50,
-    borderRadius: 16,
-    backgroundColor: BLUE,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  driverMiniMapDistance: {
-    color: "#ffffff",
-    fontSize: 20,
-    fontWeight: "900",
-  },
-  driverMiniMapRoad: {
-    marginTop: 1,
-    color: "#e5e7eb",
-    fontSize: 11,
-    fontWeight: "900",
-  },
-  driverMiniMapLane: {
-    marginTop: 2,
-    color: "#93c5fd",
-    fontSize: 9,
-    fontWeight: "900",
-  },
-  driverIdleOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: "#020617",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 26,
-    zIndex: 120,
-    elevation: 120,
-  },
-  driverIdleLabel: {
-    color: "#93c5fd",
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 1.4,
-    marginBottom: 24,
-  },
-  driverIdleIconShell: {
-    width: 118,
-    height: 118,
-    borderRadius: 59,
-    backgroundColor: "rgba(15,103,255,0.90)",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    borderColor: "rgba(147,197,253,0.35)",
-  },
-  driverIdleDistance: {
-    marginTop: 22,
-    color: "#ffffff",
-    fontSize: 46,
-    fontWeight: "900",
-    letterSpacing: -1,
-  },
-  driverIdleTitle: {
-    marginTop: 4,
-    color: "#ffffff",
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: "900",
-    textAlign: "center",
-  },
-  driverIdleRoad: {
-    marginTop: 8,
-    color: "#cbd5e1",
-    fontSize: 14,
-    fontWeight: "900",
-    textAlign: "center",
-  },
-  driverIdleStatsRow: {
-    marginTop: 22,
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 18,
-    backgroundColor: "rgba(255,255,255,0.07)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.10)",
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  driverIdleStatBox: {
-    minWidth: 96,
-    alignItems: "center",
-  },
-  driverIdleStatValue: {
-    color: "#ffffff",
-    fontSize: 15,
-    fontWeight: "900",
-  },
-  driverIdleStatLabel: {
-    marginTop: 2,
-    color: "#94a3b8",
-    fontSize: 9,
-    fontWeight: "900",
-  },
-  driverIdleStatDivider: {
-    width: 1,
-    height: 34,
-    backgroundColor: "rgba(255,255,255,0.14)",
-    marginHorizontal: 10,
-  },
-  driverIdleLaneRow: {
-    marginTop: 18,
-    flexDirection: "row",
-    gap: 8,
-  },
-  driverIdleLaneBox: {
-    width: 36,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: "rgba(255,255,255,0.08)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  driverIdleLaneActive: {
-    backgroundColor: "rgba(15,103,255,0.82)",
-    borderWidth: 1,
-    borderColor: "rgba(147,197,253,0.55)",
-  },
-  driverIdleHint: {
-    position: "absolute",
-    bottom: Platform.OS === "ios" ? 42 : 30,
-    color: "#94a3b8",
-    fontSize: 11,
-    fontWeight: "800",
-  },
   laneSignsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -4826,40 +5406,60 @@ const styles = StyleSheet.create({
     marginTop: 7,
     flexDirection: "row",
     gap: 7,
+    position: "relative",
+    zIndex: 230,
+    elevation: 230,
   },
   tripArrivedBtn: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 56,
     borderRadius: 999,
-    backgroundColor: "rgba(245,158,11,0.85)",
+    backgroundColor: "#f59e0b",
+    borderWidth: 1,
+    borderColor: "#fcd34d",
     alignItems: "center",
     justifyContent: "center",
+    zIndex: 231,
+    elevation: 231,
   },
   tripStartBtn: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 56,
     borderRadius: 999,
-    backgroundColor: "rgba(59,130,246,0.85)",
+    backgroundColor: "#0891b2",
+    borderWidth: 1,
+    borderColor: "#67e8f9",
     alignItems: "center",
     justifyContent: "center",
+    zIndex: 231,
+    elevation: 231,
   },
   tripCompleteBtn: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 56,
     borderRadius: 999,
-    backgroundColor: "rgba(34,197,94,0.85)",
+    backgroundColor: "#16a34a",
+    borderWidth: 1,
+    borderColor: "#86efac",
     alignItems: "center",
     justifyContent: "center",
+    zIndex: 231,
+    elevation: 231,
   },
   tripSmallBtnDanger: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 56,
     borderRadius: 999,
-    backgroundColor: "rgba(220,38,38,0.85)",
+    backgroundColor: "#dc2626",
+    borderWidth: 1,
+    borderColor: "#fca5a5",
     alignItems: "center",
     justifyContent: "center",
+    zIndex: 231,
+    elevation: 231,
   },
-  tripSmallText: { color: "#ffffff", fontSize: 9, fontWeight: "900" },
+  tripActionSaving: { opacity: 0.72 },
+  tripSmallText: { color: "#ffffff", fontSize: 12, fontWeight: "900" },
 
   driverGpsDotOuter: {
     width: 30,
@@ -4880,6 +5480,25 @@ const styles = StyleSheet.create({
     borderColor: "#ffffff",
   },
 
+  // Small car drawn directly over the same raw GPS coordinate as the native
+  // blue location dot. Its rotation follows the live GPS/travel heading while
+  // the camera applies the same bearing to the map, keeping the route ahead.
+  driverGpsCarOverlay: {
+    // Match the client live-driver car footprint. This also covers the native
+    // white GPS accuracy halo while keeping showsUserLocation enabled as the
+    // authoritative location source.
+    width: 52,
+    height: 68,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "transparent",
+  },
+  driverGpsCarOverlayImage: {
+    width: 44,
+    height: 60,
+    resizeMode: "contain",
+  },
+
   driverCarMarkerShell: {
     width: 88,
     height: 88,
@@ -4889,65 +5508,65 @@ const styles = StyleSheet.create({
     elevation: 9999,
   },
   driverCarImage: {
-    width: 82,
-    height: 82,
+    width: 48,
+    height: 66,
     resizeMode: "contain",
   },
   driverMapMarkerWrap: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
+    width: 58,
+    height: 74,
+    borderRadius: 0,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "rgba(255,255,255,0.92)",
-    borderWidth: 2,
-    borderColor: "rgba(255,255,255,0.95)",
-    shadowColor: "#0f172a",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.24,
-    shadowRadius: 10,
-    elevation: 10,
+    backgroundColor: "transparent",
+    borderWidth: 0,
+    shadowOpacity: 0,
+    elevation: 0,
   },
   driverMapMarkerWrapDefault: {
-    backgroundColor: "rgba(255,255,255,0.92)",
+    backgroundColor: "transparent",
   },
   driverMapMarkerWrapIdle: {
-    backgroundColor: "rgba(248,250,252,0.96)",
+    backgroundColor: "transparent",
   },
   driverMapMarkerWrapActive: {
-    backgroundColor: "rgba(219,234,254,0.98)",
-    borderColor: "rgba(59,130,246,0.9)",
+    backgroundColor: "transparent",
   },
   carImage: {
-    width: 54,
-    height: 54,
+    width: 44,
+    height: 60,
     resizeMode: "contain",
   },
   carImageIdle: {
-    width: 44,
-    height: 44,
+    width: 40,
+    height: 56,
     resizeMode: "contain",
   },
   carImageNavigation: {
-    width: 62,
-    height: 62,
+    width: 46,
+    height: 64,
+    resizeMode: "contain",
+  },
+  liveDriverCarImage: {
+    width: 46,
+    height: 64,
     resizeMode: "contain",
   },
   driverFixedCarWrap: {
     position: "absolute",
     left: "50%",
     bottom: 214,
-    width: 78,
-    height: 118,
-    marginLeft: -39,
+    width: 54,
+    height: 82,
+    marginLeft: -27,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 80,
     elevation: 80,
   },
   driverFixedCarImage: {
-    width: 70,
-    height: 108,
+    width: 48,
+    height: 74,
     resizeMode: "contain",
   },
   pickupPin: {
@@ -4967,6 +5586,27 @@ const styles = StyleSheet.create({
     backgroundColor: "#111827",
     borderWidth: 3,
     borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  routeTurnArrowWrap: {
+    width: 34,
+    height: 40,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#020617",
+    shadowOpacity: 0.72,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 8,
+  },
+  maneuverTurnPin: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#ffffff",
+    borderWidth: 2,
+    borderColor: "#0f172a",
     alignItems: "center",
     justifyContent: "center",
   },
@@ -5089,31 +5729,6 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   mapBtnText: { color: "#ffffff", fontSize: 10, fontWeight: "900" },
-
-  activeTripCard: {
-    marginTop: 10,
-    backgroundColor: "rgba(15,103,255,0.75)",
-    borderRadius: 18,
-    padding: 12,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-  },
-  activeTripIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "rgba(255,255,255,0.16)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  activeTripTitle: { color: "#ffffff", fontSize: 12, fontWeight: "900" },
-  activeTripSub: {
-    marginTop: 2,
-    color: "#dbeafe",
-    fontSize: 9,
-    fontWeight: "700",
-  },
 
   debtWarningCard: {
     marginTop: 10,
@@ -5393,6 +6008,10 @@ const styles = StyleSheet.create({
     borderColor: BORDER,
     alignItems: "center",
     justifyContent: "center",
+  },
+  cameraControlButtonActive: {
+    backgroundColor: "rgba(14,116,144,0.96)",
+    borderColor: "#67e8f9",
   },
   cameraControlButtonMini: {
     width: 38,

@@ -1,0 +1,32 @@
+BERRIES CHAT SPRINT 4 — MODIFIED/NEW FILES
+
+MODIFIED
+1. app.json
+2. src/BerriesChat/ChatHomeScreen.tsx
+
+NEW ROUTES
+3. app/chat/stream.tsx
+4. app/chat/create-post.tsx
+5. app/chat/stream-comments/[postId].tsx
+6. app/chat/stream-profile/[userId].tsx
+
+NEW STREAM ENGINE/UI
+7. src/BerriesChat/StreamTypes.ts
+8. src/BerriesChat/StreamEngine.ts
+9. src/BerriesChat/StreamPostCard.tsx
+10. src/BerriesChat/StreamScreen.tsx
+11. src/BerriesChat/StreamCreatePostScreen.tsx
+12. src/BerriesChat/StreamCommentsScreen.tsx
+13. src/BerriesChat/StreamProfileScreen.tsx
+
+NEW DATABASE MIGRATION
+14. supabase/migrations/20260727000100_berries_chat_sprint4_stream.sql
+
+DOCUMENTATION
+15. INSTALL_CHAT_SPRINT4.md
+16. CHAT_SPRINT4_FILE_MANIFEST.txt
+17. CHAT_SPRINT4_TEST_CHECKLIST.md
+
+No Private Teacher files were changed.
+No existing ConversationHelper or chat media files were changed.
+No Edge Function or new npm package is required.

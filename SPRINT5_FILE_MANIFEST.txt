@@ -1,0 +1,19 @@
+BERRIES PRIVATE TEACHER — SPRINT 5 FILE MANIFEST
+
+NEW FILES
+app/company-stack/berries-services/private-teacher/learning.tsx
+app/company-stack/berries-services/private-teacher/parent-learning.tsx
+app/company-stack/berries-services/private-teacher/teacher/learning.tsx
+app/company-stack/berries-services/private-teacher/admin/learning.tsx
+src/services/TeacherLearningService.ts
+supabase/migrations/20260723000100_berries_private_teacher_sprint5_learning_ecosystem.sql
+
+MODIFIED FILES
+app/company-stack/berries-services/private-teacher/_layout.tsx
+app/company-stack/berries-services/private-teacher/index.tsx
+app/company-stack/berries-services/private-teacher/teacher/index.tsx
+app/company-stack/berries-services/private-teacher/admin/index.tsx
+
+DOCUMENTATION
+INSTALL_SPRINT5.md
+SPRINT5_TEST_CHECKLIST.md

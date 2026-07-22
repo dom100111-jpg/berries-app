@@ -1,0 +1,22 @@
+Berries Studio Module 2 — files included
+
+NEW
+src/BerriesChat/StudioVideoTimeline.ts
+src/BerriesChat/StudioVideoTimelinePlayer.tsx
+src/BerriesChat/StudioVideoEditorScreen.tsx
+
+MODIFIED
+src/BerriesChat/StudioTypes.ts
+src/BerriesChat/StudioEngine.ts
+src/BerriesChat/StudioProjectEditorScreen.tsx
+src/BerriesChat/StudioHomeScreen.tsx
+src/BerriesChat/StreamPostCard.tsx
+
+DOCUMENTATION
+INSTALL_STUDIO_MODULE2_VIDEO_TIMELINE.md
+STUDIO_MODULE2_VIDEO_TIMELINE_TEST_CHECKLIST.md
+STUDIO_MODULE2_FILE_MANIFEST.txt
+
+SQL: none
+New npm packages: none
+Edge Functions: none

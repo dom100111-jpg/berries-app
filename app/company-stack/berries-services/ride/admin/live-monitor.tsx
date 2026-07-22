@@ -22,6 +22,9 @@ import MapView, { Marker, Polyline, PROVIDER_GOOGLE, Region } from "react-native
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { supabase } from "../../../../../src/lib/supabase";
+import CityBoundaryOverlay from "../../../../../src/components/berries-services/CityBoundaryOverlay";
+import { useServiceAdmin } from "../../../../../src/lib/admin-guard";
+import { berriesManagementService } from "../../../../../src/services/BerriesManagementService";
 import {
   BerriesCameraDirector,
   BerriesMapLayerManager,
@@ -37,6 +40,7 @@ const BROWN = "#7c4a21";
 const TAN = "#f3ead7";
 const TEXT = "#111827";
 const MUTED = "#64748b";
+const BORDER = "#dbeafe";
 const RED = "#ef4444";
 const YELLOW = "#f59e0b";
 
@@ -61,6 +65,8 @@ type RideRow = {
   customer_phone?: string | null;
   estimated_fare?: number | null;
   currency?: string | null;
+  country_code?: string | null;
+  city?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
   completed_at?: string | null;
@@ -77,6 +83,9 @@ type ProviderRow = {
   vehicle_type?: string | null;
   plate_number?: string | null;
   is_available?: boolean | null;
+  current_lat?: number | null;
+  current_lng?: number | null;
+  current_heading?: number | null;
 };
 
 type VehicleRow = {
@@ -219,21 +228,14 @@ function distanceKm(a: Point, b: Point) {
   return r * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
-function routeForTrip(trip: MonitorTrip): Point[] {
-  const points: Point[] = [];
-  if (trip.driverPoint) points.push(trip.driverPoint);
-  if (trip.request.status && String(trip.request.status).toLowerCase().includes("picked")) {
-    if (trip.dropoff) points.push(trip.dropoff);
-  } else {
-    if (trip.pickup) points.push(trip.pickup);
-    if (trip.dropoff && trip.request.status && !String(trip.request.status).toLowerCase().includes("open")) {
-      points.push(trip.dropoff);
-    }
-  }
-  return points;
+function routeForTrip(_trip: MonitorTrip): Point[] {
+  // Do not draw synthetic driver -> pickup -> dropoff connectors as routes.
+  // Real route polylines should come from the navigation engine or persisted trip route data.
+  return [];
 }
 
 export default function BerriesRideAdminLiveMonitor() {
+  const adminScope = useServiceAdmin("ride");
   const mapRef = useRef<MapView | null>(null);
   const cameraDirectorRef = useRef(new BerriesCameraDirector());
   const layerManagerRef = useRef(new BerriesMapLayerManager());
@@ -280,54 +282,49 @@ export default function BerriesRideAdminLiveMonitor() {
 
   const loadData = useCallback(async () => {
     try {
-      const { data: rideRows, error: rideError } = await supabase
-        .from("berries_ride_requests")
-        .select("*")
-        .order("updated_at", { ascending: false })
-        .limit(150);
-      if (rideError) throw rideError;
-
-      const { data: locationRows } = await supabase
-        .from("transport_live_locations")
-        .select("*")
-        .order("updated_at", { ascending: false })
-        .limit(250);
-
-      const providerIds = Array.from(
-        new Set([
-          ...((rideRows || []).map((r: any) => r.provider_id || r.driver_id || r.accepted_provider_id).filter(Boolean)),
-          ...((locationRows || []).map((l: any) => l.provider_id || l.driver_id).filter(Boolean)),
-        ])
-      );
-
-      let providerRows: ProviderRow[] = [];
+      const [rideRows, scopedProviders] = await Promise.all([
+        berriesManagementService.getScopedRideRequests(null, 150),
+        berriesManagementService.getScopedRideProviders(),
+      ]);
+      const providerIds = scopedProviders.map((row: any) => row.provider_id).filter(Boolean);
+      const providerRows = scopedProviders.map((row: any) => ({
+        id: row.provider_id,
+        user_id: row.provider_user_id,
+        full_name: row.full_name,
+        display_name: row.display_name,
+        phone: row.phone,
+        status: row.provider_status,
+        verification_status: row.verification_status,
+        current_lat: row.current_lat,
+        current_lng: row.current_lng,
+        current_heading: row.current_heading,
+      })) as ProviderRow[];
+      const locationRows = scopedProviders.filter((row: any) => row.location_lat != null && row.location_lng != null).map((row: any) => ({
+        provider_id: row.provider_id,
+        request_id: row.active_request_id,
+        latitude: row.location_lat,
+        longitude: row.location_lng,
+        lat: row.location_lat,
+        lng: row.location_lng,
+        heading: row.location_heading,
+        speed: row.location_speed,
+        accuracy: row.location_accuracy,
+        updated_at: row.location_updated_at,
+      })) as LiveLocationRow[];
       let vehicleRows: VehicleRow[] = [];
-
       if (providerIds.length) {
-        const { data } = await supabase
-          .from("transport_provider_profiles")
-          .select("*")
-          .in("id", providerIds);
-        providerRows = (data || []) as ProviderRow[];
-
-        const { data: vData } = await supabase
-          .from("transport_vehicles")
-          .select("*")
-          .in("provider_id", providerIds);
+        const { data: vData, error: vehicleError } = await supabase.from("transport_vehicles").select("*").in("provider_id", providerIds);
+        if (vehicleError) throw vehicleError;
         vehicleRows = (vData || []) as VehicleRow[];
       }
-
-      setRides((rideRows || []) as RideRow[]);
-      setLocations((locationRows || []) as LiveLocationRow[]);
-      setProviders(providerRows);
-      setVehicles(vehicleRows);
+      setRides(rideRows as RideRow[]); setLocations(locationRows); setProviders(providerRows); setVehicles(vehicleRows);
     } catch (error: any) {
       Alert.alert("Live Monitor", error?.message || "Could not load live monitor.");
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [adminScope]);
 
   useEffect(() => {
     loadData();
@@ -340,11 +337,7 @@ export default function BerriesRideAdminLiveMonitor() {
         (payload) => {
           const row = (payload.new || payload.old) as RideRow;
           if (!row?.id) return;
-          setRides((prev) => {
-            const next = prev.filter((item) => item.id !== row.id);
-            if (payload.eventType === "DELETE") return next;
-            return [row, ...next].slice(0, 150);
-          });
+          loadData();
         }
       )
       .subscribe();
@@ -355,16 +348,7 @@ export default function BerriesRideAdminLiveMonitor() {
         "postgres_changes",
         { event: "*", schema: "public", table: "transport_live_locations" },
         (payload) => {
-          const row = payload.new as LiveLocationRow;
-          if (!row) return;
-          setLocations((prev) => {
-            const key = `${row.request_id || ""}-${row.provider_id || row.driver_id || ""}`;
-            const next = prev.filter((item) => {
-              const itemKey = `${item.request_id || ""}-${item.provider_id || item.driver_id || ""}`;
-              return itemKey !== key;
-            });
-            return [row, ...next].slice(0, 250);
-          });
+          if (payload.new || payload.old) loadData();
         }
       )
       .subscribe();
@@ -461,12 +445,23 @@ export default function BerriesRideAdminLiveMonitor() {
     router.push(`/company-stack/berries-services/ride/admin/requests` as any);
   }, []);
 
+  const visibleRideProviders = useMemo(() => {
+    return providers
+      .map((provider) => {
+        const location = locations.find((row) => row.provider_id === provider.id || row.driver_id === provider.id) || null;
+        const point = livePoint(location) || getPoint(provider.current_lat, provider.current_lng);
+        const activeTrip = activeTrips.find((trip) => trip.provider?.id === provider.id) || null;
+        return { provider, location, point, activeTrip };
+      })
+      .filter((item) => !!item.point);
+  }, [activeTrips, locations, providers]);
+
   const liveStats = useMemo(() => {
-    const offline = activeTrips.filter((trip) => isOffline(trip.location)).length;
-    const stuck = activeTrips.filter((trip) => isStuck(trip.location, trip.request.status)).length;
-    const moving = activeTrips.filter((trip) => !isOffline(trip.location) && !isStuck(trip.location, trip.request.status)).length;
-    return { offline, stuck, moving, total: activeTrips.length };
-  }, [activeTrips]);
+    const offline = visibleRideProviders.filter((item) => isOffline(item.location)).length;
+    const stuck = visibleRideProviders.filter((item) => item.activeTrip && isStuck(item.location, item.activeTrip.request.status)).length;
+    const moving = visibleRideProviders.filter((item) => !isOffline(item.location) && !(item.activeTrip && isStuck(item.location, item.activeTrip.request.status))).length;
+    return { offline, stuck, moving, total: visibleRideProviders.length };
+  }, [visibleRideProviders]);
 
   useEffect(() => {
     const layerManager = layerManagerRef.current;
@@ -545,35 +540,38 @@ export default function BerriesRideAdminLiveMonitor() {
         },
       }));
 
-    const driverMarkers: BerriesMapMarker[] = activeTrips
-      .filter((trip) => !!trip.driverPoint)
-      .map((trip) => {
-        const offline = isOffline(trip.location);
-        const stuck = isStuck(trip.location, trip.request.status);
-        const selected = selectedId === trip.request.id;
+    const driverMarkers: BerriesMapMarker[] = visibleRideProviders.map((item) => {
+      const { provider, location, point, activeTrip } = item;
+      const offline = isOffline(location);
+      const stuck = !!activeTrip && isStuck(location, activeTrip.request.status);
+      const requestId = activeTrip?.request.id || null;
+      const selected = !!requestId && selectedId === requestId;
 
-        return {
-          id: `driver-${trip.request.id}`,
-          coordinate: trip.driverPoint!,
-          kind: "driver",
-          title: trip.provider?.full_name || trip.provider?.display_name || "Driver",
-          description: `Customer ID: ${shortId(trip.request.customer_user_id)}`,
-          heading: typeof trip.location?.heading === "number" ? trip.location.heading : null,
-          zIndex: selected ? 120 : 90,
-          metadata: {
-            requestId: trip.request.id,
-            offline,
-            stuck,
-            selected,
-          },
-        };
-      });
+      return {
+        id: `driver-provider-${provider.id}`,
+        coordinate: point!,
+        kind: "driver",
+        title: provider.full_name || provider.display_name || "Ride provider",
+        description: activeTrip
+          ? `Active trip · Customer ID: ${shortId(activeTrip.request.customer_user_id)}`
+          : "Online ride provider · No active trip",
+        heading: typeof location?.heading === "number" ? location.heading : provider.current_heading ?? null,
+        zIndex: selected ? 120 : 90,
+        metadata: {
+          requestId,
+          providerId: provider.id,
+          offline,
+          stuck,
+          selected,
+        },
+      };
+    });
 
     layerManager.setPolylines("admin-live-monitor-routes", routeLines);
     layerManager.setMarkers("admin-live-monitor-pickups", pickupMarkers);
     layerManager.setMarkers("admin-live-monitor-dropoffs", dropoffMarkers);
     layerManager.setMarkers("admin-live-monitor-drivers", driverMarkers);
-  }, [activeTrips, selectedId]);
+  }, [activeTrips, selectedId, visibleRideProviders]);
 
   const renderMapMarker = useCallback(
     (marker: BerriesMapMarker) => {
@@ -666,6 +664,12 @@ export default function BerriesRideAdminLiveMonitor() {
         showsUserLocation={false}
         showsCompass
       >
+        <CityBoundaryOverlay
+          countryCode={adminScope.countryCode}
+          city={adminScope.isCityAdmin ? adminScope.city : null}
+          cityNames={adminScope.isCountryAdmin ? activeTrips.map((trip) => trip.request.city) : []}
+        />
+
         {mapLayers.polylines.map((line) => (
           <Polyline
             key={line.id}

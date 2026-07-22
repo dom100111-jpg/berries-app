@@ -1,5 +1,6 @@
 // app/company-stack/berries-services/ride/request.tsx
-// ENTERPRISE EDITION v1.1 - Full Rider Request Screen with Search Timeout & Estimate Refresh
+// ENTERPRISE EDITION v2.0 - FULL GOOGLE MAPS-STYLE NAVIGATION
+// Includes: Flat navigation map, diagnostic routes, turn-by-turn signs, lane guidance.
 
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
@@ -21,11 +22,11 @@ import {
 } from "react-native";
 import * as Location from "expo-location";
 import Constants from "expo-constants";
-import MapView, { Marker, Polyline, PROVIDER_GOOGLE, Region } from "react-native-maps";
+import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE, Region } from "react-native-maps";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import BerriesLoadingScreen from "../../../../src/components/BerriesLoadingScreen";
-import { BERRIES_CLIENT_MAP_STYLE } from "../../../../src/BerriesMap/BerriesMapStyles";
+import { BERRIES_DRIVER_MAP_STYLE } from "../../../../src/BerriesMap/BerriesMapStyles";
 import { BerriesPlaceResult, searchBerriesPlaces } from "../../../../src/BerriesMap/BerriesPlaceSearch";
 import {
   BerriesCameraDirector,
@@ -33,15 +34,35 @@ import {
   BerriesMapRenderPackage,
   BerriesNavigationEngine,
 } from "../../../../src/BerriesNavigation";
+import { BerriesVoiceAssistant } from "../../../../src/BerriesNavigation/BerriesVoiceAssistant";
+import {
+  actionSegmentsForSnapshot,
+  distanceKm,
+  distanceMeters,
+  smoothDisplayRoute,
+} from "../../../../src/BerriesNavigation/RouteGeometry";
 import { supabase } from "../../../../src/lib/supabase";
 
 const BLUE = "#0f67ff";
+const NAV_ROUTE = "rgba(250,204,21,0.96)";
+const NAV_ROUTE_BODY = "rgba(255,255,255,0.22)";
+const NAV_ROUTE_GLOW = "rgba(2,6,23,0.50)";
+const NAV_ROUTE_EDGE = "rgba(255,255,255,0.94)";
+const NAV_ROUTE_DASH: number[] = [12, 14];
 const TEXT = "#111827";
 const MUTED = "#64748b";
 const BORDER = "#dbeafe";
 const GLASS = "rgba(255,255,255,0.96)";
 const SERVICE_TYPE = "ride";
-const CAR_IMAGE = require("../../../../assets/images/berries-car-top.png");
+const CAR_IMAGE = require("../../../../assets/images/berries-car-top-transparent.png");
+
+const isDev = typeof __DEV__ !== "undefined" ? __DEV__ : false;
+function devLog(...args: any[]) {
+  if (isDev) console.log(...args);
+}
+function devWarn(...args: any[]) {
+  if (isDev) console.warn(...args);
+}
 
 const GOOGLE_MAPS_API_KEY =
   Constants.expoConfig?.extra?.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ||
@@ -50,6 +71,11 @@ const GOOGLE_MAPS_API_KEY =
 
 const DEFAULT_SEARCH_REGION = "Taiwan";
 const STALE_REQUEST_TTL_MS = 30_000;
+const LIVE_DRIVER_STALE_MS = 5 * 60 * 1000;
+const PROVIDER_LOCATION_STALE_MS = 30 * 60 * 1000;
+const MAX_ROUTE_FIT_KM = 18;
+const CITY_MAP_ZOOM = 12.8;
+const DEFAULT_MAP_POINT: Point = { latitude: 23.6978, longitude: 120.9605 };
 
 const ROUTE_OFF_METERS = 65;
 const ROUTE_SNAP_METERS = 45;
@@ -73,11 +99,20 @@ type PricingRow = {
 
 type ProviderRow = {
   id: string;
+  provider_type?: string | null;
   full_name?: string | null;
   display_name?: string | null;
+  service_area?: string | null;
+  city?: string | null;
+  country_code?: string | null;
   verification_status?: string | null;
   can_receive_jobs?: boolean | null;
   is_available?: boolean | null;
+  is_accepting_rides?: boolean | null;
+  current_lat?: number | null;
+  current_lng?: number | null;
+  current_heading?: number | null;
+  updated_at?: string | null;
 };
 
 type VehicleRow = {
@@ -89,6 +124,7 @@ type VehicleRow = {
   color?: string | null;
   plate_number?: string | null;
   is_active?: boolean | null;
+  vehicle_verification_status?: string | null;
 };
 
 type LiveLocationRow = {
@@ -109,6 +145,40 @@ type Driver = {
   point: Point;
   heading: number;
   distance_km: number | null;
+};
+
+type AvailableRideDriverRow = {
+  provider_id: string;
+  full_name?: string | null;
+  display_name?: string | null;
+  service_area?: string | null;
+  city?: string | null;
+  country_code?: string | null;
+  provider_type?: string | null;
+  is_available?: boolean | null;
+  is_accepting_rides?: boolean | null;
+  current_lat?: number | null;
+  current_lng?: number | null;
+  current_heading?: number | null;
+  provider_updated_at?: string | null;
+  vehicle_id?: string | null;
+  vehicle_type?: string | null;
+  make?: string | null;
+  model?: string | null;
+  color?: string | null;
+  plate_number?: string | null;
+  vehicle_is_active?: boolean | null;
+  vehicle_verification_status?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  heading?: number | null;
+  location_updated_at?: string | null;
+  distance_km?: number | null;
+};
+
+type RideAvailability = {
+  count: number;
+  nearest: Driver | null;
 };
 
 type Estimate = {
@@ -159,21 +229,23 @@ function getLivePoint(row?: LiveLocationRow | null) {
   return getPoint(row?.latitude, row?.longitude) || getPoint(row?.lat, row?.lng);
 }
 
-function distanceKm(a: Point, b: Point) {
-  const r = 6371;
-  const dLat = ((b.latitude - a.latitude) * Math.PI) / 180;
-  const dLng = ((b.longitude - a.longitude) * Math.PI) / 180;
-  const lat1 = (a.latitude * Math.PI) / 180;
-  const lat2 = (b.latitude * Math.PI) / 180;
-  const value =
-    Math.sin(dLat / 2) ** 2 +
-    Math.sin(dLng / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-
-  return r * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+function getProviderCurrentPoint(provider?: ProviderRow | null) {
+  return getPoint(provider?.current_lat, provider?.current_lng);
 }
 
-function distanceMeters(a: Point, b: Point) {
-  return distanceKm(a, b) * 1000;
+function midpoint(a: Point, b: Point): Point {
+  return {
+    latitude: (a.latitude + b.latitude) / 2,
+    longitude: (a.longitude + b.longitude) / 2,
+  };
+}
+
+function cityLevelCameraTarget(pickup: Point, dropoff: Point) {
+  const km = distanceKm(pickup, dropoff);
+  if (km <= MAX_ROUTE_FIT_KM) {
+    return { shouldFitRoute: true, center: midpoint(pickup, dropoff), zoom: 13.8 };
+  }
+  return { shouldFitRoute: false, center: pickup, zoom: CITY_MAP_ZOOM };
 }
 
 function bearingBetween(a: Point, b: Point) {
@@ -305,6 +377,31 @@ function etaFromKm(km?: number | null) {
   return rest ? `${hours} hr ${rest} min` : `${hours} hr`;
 }
 
+function formatDriverDistance(km?: number | null) {
+  if (km === null || km === undefined || !Number.isFinite(km)) return "--";
+  if (km < 1) return `${Math.max(50, Math.round((km * 1000) / 50) * 50)} m`;
+  return `${km.toFixed(km < 10 ? 1 : 0)} km`;
+}
+
+function driverEtaDistanceText(driver?: Driver | null) {
+  if (!driver) return "No car available nearby";
+  return `${etaFromKm(driver.distance_km)} • ${formatDriverDistance(driver.distance_km)} away`;
+}
+
+function isLiveLocationFresh(row?: LiveLocationRow | null) {
+  if (!row?.updated_at) return false;
+  const updatedAt = Date.parse(row.updated_at);
+  if (!Number.isFinite(updatedAt)) return false;
+  return Date.now() - updatedAt <= LIVE_DRIVER_STALE_MS;
+}
+
+function isProviderLocationFresh(provider?: ProviderRow | null) {
+  if (!provider?.updated_at) return false;
+  const updatedAt = Date.parse(provider.updated_at);
+  if (!Number.isFinite(updatedAt)) return false;
+  return Date.now() - updatedAt <= PROVIDER_LOCATION_STALE_MS;
+}
+
 function formatMeters(value?: number | null) {
   const meters = Number(value || 0);
   if (!Number.isFinite(meters) || meters <= 0) return "--";
@@ -324,8 +421,14 @@ function formatMinutesFromSeconds(value?: number | null) {
 }
 
 function normalizeNavigationIcon(value?: string | null): keyof typeof MaterialCommunityIcons.glyphMap {
-  const icon = String(value || "arrow-up-bold") as keyof typeof MaterialCommunityIcons.glyphMap;
+  const safeValue = String(value || "arrow-up-bold");
+  const icon = (safeValue.startsWith("shield:") ? "arrow-up-bold" : safeValue) as keyof typeof MaterialCommunityIcons.glyphMap;
   return icon || "arrow-up-bold";
+}
+
+function isRecommendedLaneIcon(value?: string | null) {
+  const icon = String(value || "").toLowerCase();
+  return !!icon && icon !== "minus" && icon !== "arrow-up-thin";
 }
 
 function money(value?: number | null, currency?: string | null) {
@@ -337,6 +440,175 @@ function money(value?: number | null, currency?: string | null) {
 
 function displayDriverName(provider?: ProviderRow | null) {
   return provider?.display_name || provider?.full_name || "Driver";
+}
+
+function normalizeCountryScope(value?: string | null) {
+  const clean = String(value || "").trim().toLowerCase();
+  if (!clean) return "";
+
+  const compact = clean.replace(/[^a-z]/g, "");
+  const aliases: Record<string, string> = {
+    tw: "TW",
+    twn: "TW",
+    taiwan: "TW",
+    taiwanprovinceofchina: "TW",
+    us: "US",
+    usa: "US",
+    unitedstates: "US",
+    unitedstatesofamerica: "US",
+    uk: "GB",
+    gb: "GB",
+    gbr: "GB",
+    unitedkingdom: "GB",
+  };
+
+  return aliases[compact] || clean.toUpperCase();
+}
+
+function providerMatchesPickupScope(provider: ProviderRow, pickupCountryCode?: string | null, pickupCity?: string | null) {
+  const providerCountry = normalizeCountryScope(provider.country_code);
+  const pickupCountry = normalizeCountryScope(pickupCountryCode);
+  if (providerCountry && pickupCountry && providerCountry !== pickupCountry) return false;
+
+  const providerCity = normalizeCityScope(provider.city || provider.service_area);
+  const requestedCity = normalizeCityScope(pickupCity);
+  if (!requestedCity || !providerCity) return true;
+  if (
+    providerCity === requestedCity ||
+    providerCity.includes(requestedCity) ||
+    requestedCity.includes(providerCity)
+  ) {
+    return true;
+  }
+
+  // Ride pickup reverse-geocoding often returns a district/neighborhood, not the
+  // municipality saved on the driver profile. Keep country + distance as the
+  // final guard so a nearby online driver is not hidden by text mismatch.
+  return true;
+}
+
+function vehicleIsAvailableForRide(vehicle?: VehicleRow | null) {
+  if (!vehicle) return false;
+  return (
+    vehicle.is_active === true ||
+    String(vehicle.vehicle_verification_status || "").toLowerCase() === "approved"
+  );
+}
+
+function vehicleMatchesRideType(vehicle: VehicleRow | null | undefined, requested: VehicleType) {
+  const kind = String(vehicle?.vehicle_type || "").trim().toLowerCase();
+
+  if (requested === "x") {
+    return !kind || ["x", "taxi", "sedan", "car", "standard"].includes(kind);
+  }
+
+  return kind === requested;
+}
+
+function getRideAvailability(drivers: Driver[], requested: VehicleType): RideAvailability {
+  const matches = drivers.filter(
+    (driver) =>
+      vehicleIsAvailableForRide(driver.vehicle) &&
+      vehicleMatchesRideType(driver.vehicle, requested),
+  );
+  return {
+    count: matches.length,
+    nearest: matches[0] || null,
+  };
+}
+
+function driverFromAvailableRideRow(row: AvailableRideDriverRow): Driver | null {
+  if (!row?.provider_id) return null;
+
+  const point = getPoint(row.latitude, row.longitude);
+  if (!point) return null;
+
+  const provider: ProviderRow = {
+    id: row.provider_id,
+    provider_type: row.provider_type,
+    full_name: row.full_name,
+    display_name: row.display_name,
+    service_area: row.service_area,
+    city: row.city,
+    country_code: row.country_code,
+    verification_status: "approved",
+    can_receive_jobs: true,
+    is_available: row.is_available,
+    is_accepting_rides: row.is_accepting_rides,
+    current_lat: row.current_lat,
+    current_lng: row.current_lng,
+    current_heading: row.current_heading,
+    updated_at: row.provider_updated_at,
+  };
+
+  const vehicle: VehicleRow | null = row.vehicle_id
+    ? {
+        id: row.vehicle_id,
+        provider_id: row.provider_id,
+        vehicle_type: row.vehicle_type,
+        make: row.make,
+        model: row.model,
+        color: row.color,
+        plate_number: row.plate_number,
+        is_active: row.vehicle_is_active,
+        vehicle_verification_status: row.vehicle_verification_status,
+      }
+    : null;
+
+  const location: LiveLocationRow = {
+    provider_id: row.provider_id,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    heading: row.heading,
+    updated_at: row.location_updated_at,
+  };
+
+  return {
+    provider,
+    vehicle,
+    location,
+    point,
+    heading: Number(row.heading ?? row.current_heading ?? 0),
+    distance_km:
+      typeof row.distance_km === "number" && Number.isFinite(row.distance_km)
+        ? row.distance_km
+        : null,
+  };
+}
+
+function isSchemaCacheColumnError(error: any, columns: string[]) {
+  const message = String(error?.message || "").toLowerCase();
+  return (
+    message.includes("schema cache") &&
+    columns.some((column) => message.includes(`"${column.toLowerCase()}"`) || message.includes(column.toLowerCase()))
+  );
+}
+
+async function insertRideRequest(payload: Record<string, any>) {
+  const { data, error } = await supabase
+    .from("berries_ride_requests")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  if (!error) return data;
+
+  if (isSchemaCacheColumnError(error, ["city", "country_code"])) {
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.city;
+    delete fallbackPayload.country_code;
+
+    const retry = await supabase
+      .from("berries_ride_requests")
+      .insert(fallbackPayload)
+      .select("*")
+      .single();
+
+    if (!retry.error) return retry.data;
+    throw retry.error;
+  }
+
+  throw error;
 }
 
 function calculateFare(pricing: PricingRow | null, km: number, min: number, multiplier: number) {
@@ -365,12 +637,21 @@ function statusToRideMode(status?: string | null, hasDriver = false): RideMode {
   return "request";
 }
 
+function isGoogleRoadRoute(route: any) {
+  const providerName = String(route?.provider || "");
+  return (
+    providerName === "google_routes" ||
+    providerName === "google_directions" ||
+    providerName === "google_navigation_sdk"
+  );
+}
+
 async function reverseAddress(point: Point, fallback = "") {
   try {
     const result = await Location.reverseGeocodeAsync(point);
     const first = result?.[0];
 
-    if (!first) return { address: fallback, countryCode: "" };
+    if (!first) return { address: fallback, countryCode: "", city: "" };
 
     const address = [first.name, first.street, first.district, first.city, first.region, first.country]
       .filter(Boolean)
@@ -379,10 +660,18 @@ async function reverseAddress(point: Point, fallback = "") {
     return {
       address: address || fallback,
       countryCode: first.isoCountryCode || "",
+      city: first.city || first.region || first.subregion || "",
     };
   } catch {
-    return { address: fallback, countryCode: "" };
+    return { address: fallback, countryCode: "", city: "" };
   }
+}
+
+function normalizeCityScope(value?: string | null) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+(city|county|district)$/i, "");
 }
 
 function normalizeSearchText(value: string, countryCode?: string | null) {
@@ -587,6 +876,7 @@ function mapRenderPackageKey(renderPackage: BerriesMapRenderPackage) {
       line.coordinates[line.coordinates.length - 1]?.longitude,
       line.strokeWidth,
       line.strokeColor,
+      JSON.stringify(line.lineDashPattern || []),
     ]),
     polygons: renderPackage.polygons.map((polygon) => [
       polygon.id,
@@ -604,6 +894,9 @@ export default function RideRequestScreen() {
 
   const sheetY = useRef(new Animated.Value(0)).current;
   const routeEngineRef = useRef(new BerriesNavigationEngine());
+  const voiceAssistantRef = useRef(
+    new BerriesVoiceAssistant({ enabled: false, rate: 0.98, language: "en-US" }),
+  );
   const cameraDirectorRef = useRef(new BerriesCameraDirector());
   const layerManagerRef = useRef(new BerriesMapLayerManager());
   const pickupPointRef = useRef<Point | null>(null);
@@ -611,14 +904,19 @@ export default function RideRequestScreen() {
   const rideModeRef = useRef<RideMode>("request");
   const activeRequestIdRef = useRef("");
   const liveDriverPointRef = useRef<Point | null>(null);
+  // Never lose the accepted car during accepted -> arrived -> picked_up transitions.
+  // This ref is cleared only when the ride becomes terminal or a brand-new request starts.
+  const lastVisibleAcceptedDriverPointRef = useRef<Point | null>(null);
   const roadRouteRef = useRef<Point[]>([]);
   const liveRouteRef = useRef<any>(null);
   const lastNavigationSnapshotRef = useRef<any>(null);
   const targetPointRef = useRef<Point | null>(null);
   const routeLoadingRef = useRef(false);
+  const routeBuildGenerationRef = useRef(0);
   const lastRouteBuildAtRef = useRef(0);
   const lastRouteOriginRef = useRef<Point | null>(null);
   const lastRouteTargetKeyRef = useRef("");
+  const lastRideRoutePhaseRef = useRef("");
   const lastCameraAtRef = useRef(0);
   const followDriverRef = useRef(true);
   const nearbyRefreshAtRef = useRef(0);
@@ -638,7 +936,11 @@ export default function RideRequestScreen() {
         .from("berries_ride_requests")
         .select("id,status,updated_at,created_at")
         .eq("customer_user_id", user.id)
-        .not("status", "in", "(completed,cancelled)")
+        .in("status", [
+          "open", "searching", "accepted", "assigned", "driver_to_pickup",
+          "arrived", "picked_up", "driver_to_dropoff", "in_progress",
+          "to_dropoff", "on_trip",
+        ])
         .order("updated_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -675,6 +977,7 @@ export default function RideRequestScreen() {
   const [pickupAddress, setPickupAddress] = useState("");
   const [dropoffAddress, setDropoffAddress] = useState("");
   const [pickupCountryCode, setPickupCountryCode] = useState("");
+  const [pickupCity, setPickupCity] = useState("");
 
   const [pickupPoint, setPickupPoint] = useState<Point | null>(null);
   const [dropoffPoint, setDropoffPoint] = useState<Point | null>(null);
@@ -693,6 +996,10 @@ export default function RideRequestScreen() {
 
   const [activeRequestId, setActiveRequestId] = useState("");
   const [acceptedDriverId, setAcceptedDriverId] = useState("");
+  const [acceptedDriverSnapshot, setAcceptedDriverSnapshot] = useState<{
+    point: Point;
+    heading: number;
+  } | null>(null);
   const [rideMode, setRideMode] = useState<RideMode>("request");
   const [searchStartedAt, setSearchStartedAt] = useState<number | null>(null);
   const [searchSeconds, setSearchSeconds] = useState(0);
@@ -704,10 +1011,13 @@ export default function RideRequestScreen() {
   const [ratingComment, setRatingComment] = useState("");
   const [submittingRating, setSubmittingRating] = useState(false);
   const [liveDriverPoint, setLiveDriverPoint] = useState<Point | null>(null);
+  const lastVisibleDriverPointRef = useRef<Point | null>(null);
   const [liveDriverHeading, setLiveDriverHeading] = useState(0);
   const [routeCoords, setRouteCoords] = useState<Point[]>([]);
+  const [routePulse, setRoutePulse] = useState(false);
   const [navigationSnapshot, setNavigationSnapshot] = useState<any>(null);
   const [followingDriver, setFollowingDriver] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [mapLayers, setMapLayers] = useState<BerriesMapRenderPackage>(
     layerManagerRef.current.getRenderPackage(),
   );
@@ -752,11 +1062,27 @@ export default function RideRequestScreen() {
 
   useEffect(() => {
     liveDriverPointRef.current = liveDriverPoint;
+    if (liveDriverPoint) lastVisibleAcceptedDriverPointRef.current = liveDriverPoint;
   }, [liveDriverPoint]);
 
   useEffect(() => {
     followDriverRef.current = followingDriver;
   }, [followingDriver]);
+
+  useEffect(() => {
+    return () => {
+      voiceAssistantRef.current.stop();
+    };
+  }, []);
+
+  useEffect(() => {
+    const assistant = voiceAssistantRef.current;
+    assistant.setEnabled(voiceEnabled);
+    if (!voiceEnabled) return;
+    if (navigationSnapshot?.isNavigating) {
+      assistant.processSnapshot(navigationSnapshot);
+    }
+  }, [navigationSnapshot, voiceEnabled]);
 
   useEffect(() => {
     targetPointRef.current = rideMode === "on_trip" ? dropoffPoint : pickupPoint;
@@ -767,17 +1093,20 @@ export default function RideRequestScreen() {
   }, [vehicleType]);
 
   const nearestDriver = useMemo(() => {
-    if (!drivers.length) return null;
-
-    const matching = drivers.find((driver) => {
-      const kind = String(driver.vehicle?.vehicle_type || "").trim().toLowerCase();
-
-      if (vehicleType === "x") return ["x", "taxi"].includes(kind);
-      return kind === vehicleType;
-    });
-
-    return matching || drivers[0] || null;
+    return getRideAvailability(drivers, vehicleType).nearest;
   }, [drivers, vehicleType]);
+
+  const rideAvailability = useMemo(() => {
+    return RIDE_OPTIONS.reduce(
+      (acc, option) => {
+        acc[option.value] = getRideAvailability(drivers, option.value);
+        return acc;
+      },
+      {} as Record<VehicleType, RideAvailability>,
+    );
+  }, [drivers]);
+
+  const selectedAvailability = rideAvailability[vehicleType] || { count: 0, nearest: null };
 
   const statusText = useMemo(() => {
     if (rideMode === "searching") return "Connecting to drivers";
@@ -787,45 +1116,96 @@ export default function RideRequestScreen() {
     if (rideMode === "completed") return "Trip completed";
     if (rideMode === "cancelled") return "Ride cancelled";
     if (loadingDrivers) return "Checking cars";
-    if (nearestDriver) return `${etaFromKm(nearestDriver.distance_km)} away`;
+    if (nearestDriver) return driverEtaDistanceText(nearestDriver);
     if (drivers.length > 0) return `${drivers.length} cars nearby`;
     return "No nearby drivers";
   }, [rideMode, loadingDrivers, nearestDriver, drivers.length, dropoffAddress]);
 
+  const acceptedDriverFallback = useMemo(() => {
+    if (!acceptedDriverId) return null;
+    const driver = drivers.find((item) => item.provider.id === acceptedDriverId);
+    if (!driver?.point) return acceptedDriverSnapshot;
+    return {
+      point: driver.point,
+      heading: driver.heading || 0,
+    };
+  }, [acceptedDriverId, acceptedDriverSnapshot, drivers]);
+
+  const navigationDriverPoint =
+    liveDriverPoint ||
+    acceptedDriverFallback?.point ||
+    lastVisibleAcceptedDriverPointRef.current ||
+    null;
+  const navigationDriverHeading = liveDriverPoint
+    ? liveDriverHeading
+    : acceptedDriverFallback?.heading || liveDriverHeading || 0;
+
   const distanceToDriver = useMemo(() => {
-    if (!liveDriverPoint || !pickupPoint) return 0;
-    return distanceKm(liveDriverPoint, pickupPoint);
-  }, [liveDriverPoint, pickupPoint]);
+    if (!navigationDriverPoint || !pickupPoint) return 0;
+    return distanceKm(navigationDriverPoint, pickupPoint);
+  }, [navigationDriverPoint, pickupPoint]);
 
-  const visibleRouteCoords = useMemo(
-    () => trimRouteFromPoint(liveDriverPoint, routeCoords),
-    [liveDriverPoint, routeCoords]
-  );
+  const visibleRouteCoords = useMemo(() => {
+    const trimmed = trimRouteFromPoint(navigationDriverPoint, routeCoords);
+    if (!navigationDriverPoint || !trimmed.length) return trimmed;
+    // Join the route to the exact live driver/car GPS instead of starting ahead.
+    return [
+      navigationDriverPoint,
+      ...trimmed.filter((point, index) =>
+        index > 0 || distanceKm(navigationDriverPoint, point) > 0.003
+      ),
+    ];
+  }, [navigationDriverPoint, routeCoords]);
 
-const customerManeuverInfo = useMemo(() => {
+type CustomerManeuverInfo = {
+  icon: keyof typeof MaterialCommunityIcons.glyphMap;
+  title: string;
+  road: string;
+  distance: string;
+  laneText: string;
+  laneIcons: (keyof typeof MaterialCommunityIcons.glyphMap)[];
+  nextIcon: keyof typeof MaterialCommunityIcons.glyphMap | null;
+  nextRoadName: string;
+};
+
+const customerManeuverInfo = useMemo<CustomerManeuverInfo>(() => {
   const fallbackPlaceName = rideMode === "on_trip" ? dropoffAddress : pickupAddress;
-  const point = liveDriverPoint || pickupPoint;
+  const point = navigationDriverPoint ?? pickupPoint;
 
-const safeTargetPoint =
-  targetPointRef.current ??
-  dropoffPoint ??
-  pickupPoint ??
-  null;
+  // The sign engine requires a real, non-null current coordinate. Before the
+  // driver or pickup coordinate is available, show a safe waiting state rather
+  // than passing null into navigation calculations.
+  if (!point) {
+    return {
+      icon: "arrow-up" as keyof typeof MaterialCommunityIcons.glyphMap,
+      title: "Waiting for driver location",
+      road: "",
+      distance: "",
+      laneText: "",
+      laneIcons: ["arrow-up" as keyof typeof MaterialCommunityIcons.glyphMap],
+      nextIcon: null,
+      nextRoadName: "",
+    };
+  }
 
-const sign = routeEngineRef.current.sign.getCurrentSign({
-  snapshot: navigationSnapshot,
-  route: liveRouteRef.current,
-  currentPoint: point,
-  targetPoint: safeTargetPoint ?? { latitude: 0, longitude: 0 },
-  fallbackPlaceName,
-  fallbackDistanceKm:
-    navigationSnapshot?.distanceToDestinationMeters
-      ? navigationSnapshot.distanceToDestinationMeters / 1000
-      : point && safeTargetPoint
-        ? distanceKm(point, safeTargetPoint)
-        : null,
-  heading: liveDriverHeading,
-});
+  const safeTargetPoint =
+    targetPointRef.current ??
+    dropoffPoint ??
+    pickupPoint ??
+    point;
+
+  const sign = routeEngineRef.current.sign.getCurrentSign({
+    snapshot: navigationSnapshot,
+    route: liveRouteRef.current,
+    currentPoint: point,
+    targetPoint: safeTargetPoint,
+    fallbackPlaceName,
+    fallbackDistanceKm:
+      navigationSnapshot?.distanceToDestinationMeters
+        ? navigationSnapshot.distanceToDestinationMeters / 1000
+        : distanceKm(point, safeTargetPoint),
+    heading: navigationDriverHeading,
+  });
 
   return {
     icon: normalizeNavigationIcon(sign.icon),
@@ -839,8 +1219,8 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
   };
 }, [
   navigationSnapshot,
-  liveDriverPoint,
-  liveDriverHeading,
+  navigationDriverPoint,
+  navigationDriverHeading,
   pickupPoint,
   dropoffPoint,
   pickupAddress,
@@ -851,10 +1231,8 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
   const customerIdleNavigation = navigationSnapshot?.idleNavigation || null;
   const showCustomerNavigationSigns =
     rideMode !== "request" && rideMode !== "searching" && !!navigationSnapshot;
-  const showCustomerIdleCruise =
-    showCustomerNavigationSigns && customerIdleNavigation?.displayMode === "idle_cruise";
-  const showCustomerMiniMap =
-    showCustomerNavigationSigns && customerIdleNavigation?.displayMode === "idle_minimap";
+  const showCustomerIdleCruise = false;
+  const showCustomerMiniMap = false;
 
   useEffect(() => {
     const manager = layerManagerRef.current;
@@ -877,18 +1255,73 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
   useEffect(() => {
     const manager = layerManagerRef.current;
+    const displayRoute = smoothDisplayRoute(visibleRouteCoords, 32, 8);
+    const actionSegments = actionSegmentsForSnapshot(displayRoute, navigationSnapshot);
+    const yellowDash = routePulse ? [4, 18] : NAV_ROUTE_DASH;
 
     manager.setPolylines("client-route",
-      visibleRouteCoords.length > 1
+      displayRoute.length > 1
         ? [
             {
-              id: "client-active-route",
-              kind: "remaining",
-              coordinates: visibleRouteCoords,
-              strokeWidth: 6,
-              strokeColor: BLUE,
+              id: "client-active-route-shadow-outline",
+              kind: "glow",
+              coordinates: displayRoute,
+              strokeWidth: 10,
+              strokeColor: NAV_ROUTE_GLOW,
+              zIndex: 17,
+            },
+            {
+              id: "client-active-route-white-border",
+              kind: "glow",
+              coordinates: displayRoute,
+              strokeWidth: 8,
+              strokeColor: NAV_ROUTE_EDGE,
+              zIndex: 18,
+            },
+            {
+              id: "client-active-route-glass-body",
+              kind: "lane",
+              coordinates: displayRoute,
+              strokeWidth: 5,
+              strokeColor: NAV_ROUTE_BODY,
+              zIndex: 19,
+            },
+            {
+              id: "client-active-route-yellow-dash",
+              kind: "center",
+              coordinates: displayRoute,
+              strokeWidth: 2,
+              strokeColor: NAV_ROUTE,
+              lineDashPattern: yellowDash,
               zIndex: 20,
             },
+            {
+              id: "client-active-route-glass-sheen",
+              kind: "custom" as const,
+              coordinates: displayRoute,
+              strokeWidth: 1.5,
+              strokeColor: "rgba(255,255,255,0.38)",
+              lineDashPattern: [3, 18],
+              zIndex: 21,
+            },
+            ...actionSegments.flatMap((segment) => [
+              {
+                id: `client-action-highlight-edge-${segment.id}`,
+                kind: "custom" as const,
+                coordinates: segment.coordinates,
+                strokeWidth: 11,
+                strokeColor: "#ffffff",
+                zIndex: 28,
+              },
+              {
+                id: `client-action-highlight-core-${segment.id}`,
+                kind: "custom" as const,
+                coordinates: segment.coordinates,
+                strokeWidth: 8,
+                strokeColor: "#ffffff",
+                zIndex: 29,
+              },
+            ]),
           ]
         : [],
     );
@@ -925,19 +1358,19 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             kind: "nearby_driver",
             coordinate: driver.point,
             title: displayDriverName(driver.provider),
-            description: etaFromKm(driver.distance_km),
+            description: driverEtaDistanceText(driver),
             heading: driver.heading || 0,
             imageKey: "car",
             zIndex: 70,
           }))
-        : liveDriverPoint
+        : navigationDriverPoint
           ? [
               {
                 id: "client-live-driver",
                 kind: "live_driver",
-                coordinate: liveDriverPoint,
+                coordinate: navigationDriverPoint,
                 title: "Your driver",
-                heading: liveDriverHeading || 0,
+                heading: navigationDriverHeading || 0,
                 imageKey: "car",
                 zIndex: 80,
               },
@@ -945,26 +1378,71 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
           : [];
 
     manager.setMarkers("client-drivers", driverMarkers);
-  }, [visibleRouteCoords, pickupPoint, dropoffPoint, rideMode, drivers, liveDriverPoint, liveDriverHeading]);
+  }, [visibleRouteCoords, pickupPoint, dropoffPoint, rideMode, drivers, navigationDriverPoint, navigationDriverHeading, navigationSnapshot, showCustomerNavigationSigns, customerManeuverInfo.icon, customerManeuverInfo.title, routePulse]);
+
+  useEffect(() => {
+    if (!visibleRouteCoords.length) return;
+    const timer = setInterval(() => setRoutePulse((value) => !value), 650);
+    return () => clearInterval(timer);
+  }, [visibleRouteCoords.length]);
+
+  const getSafeRouteStrokeColor = useCallback((line: any) => {
+    const color = String(line?.strokeColor || "").toLowerCase();
+    const isOldBlueRoute =
+      color.includes("#0f67ff") ||
+      color.includes("#2563eb") ||
+      color.includes("#1d4ed8") ||
+      color.includes("#3b82f6") ||
+      color.includes("15,103,255") ||
+      color.includes("37,99,235");
+
+    if (!isOldBlueRoute) return line?.strokeColor || NAV_ROUTE;
+    if (line?.kind === "center") return NAV_ROUTE;
+    if (line?.kind === "glow") return NAV_ROUTE_GLOW;
+    return NAV_ROUTE_BODY;
+  }, []);
 
   const renderMapPolyline = useCallback((line: any) => (
     <Polyline
-      key={line.id}
+      key={[
+        "route-diagnostic-v3",
+        line.id,
+        line.kind || "route",
+        getSafeRouteStrokeColor(line),
+        line.strokeWidth || 6,
+        JSON.stringify(line.lineDashPattern || []),
+      ].join("-")}
       coordinates={line.coordinates}
       strokeWidth={line.strokeWidth || 6}
-      strokeColor={line.strokeColor || BLUE}
+      strokeColor={getSafeRouteStrokeColor(line)}
+      lineDashPattern={line.lineDashPattern}
       lineCap="round"
       lineJoin="round"
       zIndex={line.zIndex || 1}
     />
-  ), []);
+  ), [getSafeRouteStrokeColor]);
 
   const renderMapMarker = useCallback((marker: any) => {
     if (!marker?.coordinate) return null;
 
     if (marker.kind === "pickup") {
       return (
-        <Marker key={marker.id} coordinate={marker.coordinate} title={marker.title || "Pickup"} zIndex={marker.zIndex || 40}>
+        <Marker
+          key={marker.id}
+          coordinate={marker.coordinate}
+          title={marker.title || "Pickup"}
+          zIndex={marker.zIndex || 40}
+          draggable={rideMode === "request"}
+          onDragEnd={async (event) => {
+            const point = event.nativeEvent.coordinate;
+            setPickupPoint(point);
+            const result = await reverseAddress(point, "Dropped pickup pin");
+            setPickupAddress(result.address || "Dropped pickup pin");
+            setPickupCountryCode(result.countryCode || pickupCountryCode);
+            setPickupCity(result.city || pickupCity);
+            setStep("dropoff");
+          }}
+        >
           <View style={styles.pickupPin}>
             <MaterialCommunityIcons name="map-marker" size={17} color="#ffffff" />
           </View>
@@ -974,13 +1452,28 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
     if (marker.kind === "dropoff") {
       return (
-        <Marker key={marker.id} coordinate={marker.coordinate} title={marker.title || "Drop-off"} zIndex={marker.zIndex || 41}>
+        <Marker
+          key={marker.id}
+          coordinate={marker.coordinate}
+          title={marker.title || "Drop-off"}
+          zIndex={marker.zIndex || 41}
+          draggable={rideMode === "request"}
+          onDragEnd={async (event) => {
+            const point = event.nativeEvent.coordinate;
+            setDropoffPoint(point);
+            const result = await reverseAddress(point, "Dropped destination pin");
+            setDropoffAddress(result.address || "Dropped destination pin");
+            setStep("choose");
+          }}
+        >
           <View style={styles.dropPin}>
             <MaterialCommunityIcons name="flag-checkered" size={16} color="#ffffff" />
           </View>
         </Marker>
       );
     }
+
+    if (marker.kind === "maneuver") return null;
 
     if (marker.kind === "nearby_driver" || marker.kind === "live_driver") {
       return (
@@ -1002,7 +1495,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     return (
       <Marker key={marker.id} coordinate={marker.coordinate} title={marker.title || undefined} zIndex={marker.zIndex || 1} />
     );
-  }, []);
+  }, [rideMode, pickupCountryCode, pickupCity]);
 
   function setRouteSafely(nextRoute: Point[]) {
     setRouteCoords((prev) => {
@@ -1029,7 +1522,9 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       return;
     }
 
-    if (routeLoadingRef.current) return;
+    // Allow a new drop-off route request to supersede an older pickup route
+    // request that is still awaiting Google. The newest generation is authoritative.
+    const buildGeneration = ++routeBuildGenerationRef.current;
 
     try {
       routeLoadingRef.current = true;
@@ -1038,13 +1533,25 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       lastRouteTargetKeyRef.current = targetKey;
 
       const route = await routeEngineRef.current.buildRoute(origin, destination);
+      if (buildGeneration !== routeBuildGenerationRef.current) return;
+      const latestTarget = targetPointRef.current;
+      if (!latestTarget || routeKey(latestTarget) !== targetKey) return;
+      if (!isGoogleRoadRoute(route)) {
+        devWarn("[RideRequest] Google road route unavailable:", route?.etaReason || route?.provider);
+        liveRouteRef.current = null;
+        setRouteSafely([]);
+        setNavigationSnapshot(null);
+        return;
+      }
       liveRouteRef.current = route;
       await routeEngineRef.current.startNavigation(route, { voiceEnabled: false, silent: true });
       const coords = route?.coords?.length ? route.coords : [];
       if (coords.length > 1) setRouteSafely(coords);
     } catch {
     } finally {
-      routeLoadingRef.current = false;
+      if (buildGeneration === routeBuildGenerationRef.current) {
+        routeLoadingRef.current = false;
+      }
     }
   }
 
@@ -1088,11 +1595,37 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     followDriverCameraFromUpdate(update, force);
   }
 
-  async function handleLiveDriverLocation(row: LiveLocationRow, forceRoute = false) {
+  function toggleCustomerVoice() {
+    setVoiceEnabled((current) => {
+      const next = !current;
+      voiceAssistantRef.current.setEnabled(next);
+      if (next && navigationSnapshot?.isNavigating) {
+        voiceAssistantRef.current.speakCurrentInstruction(navigationSnapshot);
+      }
+      return next;
+    });
+  }
+
+  async function handleLiveDriverLocation(
+    row: LiveLocationRow,
+    forceRoute = false,
+    modeOverride?: RideMode,
+  ) {
     const rawPoint = getLivePoint(row);
     if (!rawPoint) return;
 
-    const target = rideModeRef.current === "on_trip" ? dropoffPointRef.current : pickupPointRef.current;
+    // The accepted driver's latest GPS owns the visible car marker in every
+    // non-terminal ride phase. Update it before route/destination checks so a
+    // temporary missing target during Accept -> Arrived -> Pick up cannot hide the car.
+    const immediateHeading = Number(row.heading || liveDriverHeading || 0);
+    lastVisibleDriverPointRef.current = rawPoint;
+    liveDriverPointRef.current = rawPoint;
+    setLiveDriverPoint(rawPoint);
+    setLiveDriverHeading(immediateHeading);
+    setAcceptedDriverSnapshot({ point: rawPoint, heading: immediateHeading });
+
+    const effectiveMode = modeOverride ?? rideModeRef.current;
+    const target = effectiveMode === "on_trip" ? dropoffPointRef.current : pickupPointRef.current;
     if (!target) return;
 
     const routeMissing = roadRouteRef.current.length < 2 || !liveRouteRef.current;
@@ -1110,17 +1643,27 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       timestamp: Date.now(),
     });
 
-    const snappedPoint = update.anchor?.markerPosition || update.motion?.position || rawPoint;
-    const heading = update.anchor?.heading ?? update.motion?.heading ?? Number(row.heading || 0);
+    // The driver's car on the customer map is the driver's real transmitted GPS.
+    // Route snapping is only for progress/instructions and must never hide or relocate it.
+    const snappedPoint = rawPoint;
+    const heading = Number(row.heading || update.motion?.heading || update.anchor?.heading || 0);
     const snapshot = update.snapshot || null;
 
     lastNavigationSnapshotRef.current = snapshot;
     setNavigationSnapshot(snapshot);
     setLiveDriverPoint(snappedPoint);
     setLiveDriverHeading(heading);
+    setAcceptedDriverSnapshot({ point: snappedPoint, heading });
 
-    if (snapshot?.remainingRouteCoords?.length > 1) {
-      setRouteSafely(snapshot.remainingRouteCoords);
+    const remainingCoords =
+      snapshot?.remainingRouteCoords?.length > 1
+        ? snapshot.remainingRouteCoords
+        : liveRouteRef.current?.coords?.length > 1
+          ? liveRouteRef.current.coords
+          : [];
+
+    if (remainingCoords.length > 1) {
+      setRouteSafely(remainingCoords);
     }
 
     followDriverCameraFromUpdate(update, forceRoute);
@@ -1179,6 +1722,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       const result = await reverseAddress(point, "Current location");
       setPickupAddress(result.address || "Current location");
       setPickupCountryCode(result.countryCode || "");
+      setPickupCity(result.city || "");
 
       setTimeout(() => {
         cameraDirectorRef.current.animateCamera(
@@ -1232,17 +1776,52 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
   const loadDrivers = useCallback(async () => {
     try {
       setLoadingDrivers(true);
+      const pickup = pickupPointRef.current;
 
-      const { data: providerData, error: providerError } = await supabase
+      const { data: availableDriverData, error: availableDriverError } =
+        await supabase.rpc("berries_get_available_ride_drivers", {
+          p_pickup_lat: pickup?.latitude ?? null,
+          p_pickup_lng: pickup?.longitude ?? null,
+          p_country_code: pickupCountryCode || null,
+          p_city: pickupCity || null,
+          p_limit: 120,
+        });
+
+      if (!availableDriverError && Array.isArray(availableDriverData)) {
+        const next = (availableDriverData as AvailableRideDriverRow[])
+          .map(driverFromAvailableRideRow)
+          .filter(Boolean)
+          .filter((driver) =>
+            providerMatchesPickupScope(
+              (driver as Driver).provider,
+              pickupCountryCode,
+              pickupCity,
+            ),
+          ) as Driver[];
+
+        next.sort((a, b) => Number(a.distance_km || 999999) - Number(b.distance_km || 999999));
+        setDrivers(next);
+        return;
+      }
+
+      devWarn("[RideRequest] Available drivers RPC unavailable, using direct query fallback:", availableDriverError);
+
+      let providerQuery = supabase
         .from("transport_provider_profiles")
         .select("*")
         .eq("verification_status", "approved")
         .eq("can_receive_jobs", true)
         .eq("is_available", true);
 
+      const { data: providerData, error: providerError } = await providerQuery;
+
       if (providerError) throw providerError;
 
-      const providers = (providerData || []) as ProviderRow[];
+      const providers = ((providerData || []) as ProviderRow[]).filter((provider) => {
+        const providerType = String(provider.provider_type || "").toLowerCase();
+        const rideTypeMatch = !providerType || ["ride", "ride_driver", "transport"].includes(providerType);
+        return rideTypeMatch && providerMatchesPickupScope(provider, pickupCountryCode, pickupCity);
+      });
       const providerIds = providers.map((item) => item.id);
 
       if (!providerIds.length) {
@@ -1253,8 +1832,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       const { data: vehicleData } = await supabase
         .from("transport_vehicles")
         .select("*")
-        .in("provider_id", providerIds)
-        .eq("is_active", true);
+        .in("provider_id", providerIds);
 
       const { data: locationData } = await supabase
         .from("transport_live_locations")
@@ -1269,7 +1847,10 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
       const next = providers
         .map((provider) => {
-          const vehicle = vehicles.find((item) => item.provider_id === provider.id) || null;
+          const vehicle =
+            vehicles.find((item) => item.provider_id === provider.id && vehicleIsAvailableForRide(item)) ||
+            vehicles.find((item) => item.provider_id === provider.id) ||
+            null;
           const location = locations.find((item) => {
             if (item.provider_id !== provider.id) return false;
             if (seen[item.provider_id]) return false;
@@ -1277,7 +1858,10 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             return true;
           }) || null;
 
-          const point = getLivePoint(location);
+          const livePoint = isLiveLocationFresh(location) ? getLivePoint(location) : null;
+          const providerPoint = isProviderLocationFresh(provider) ? getProviderCurrentPoint(provider) : null;
+          const point = livePoint || providerPoint;
+
           if (!point) return null;
 
           return {
@@ -1285,7 +1869,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             vehicle,
             location,
             point,
-            heading: Number(location?.heading || 0),
+            heading: Number(location?.heading ?? provider.current_heading ?? 0),
             distance_km: pickupPointRef.current ? distanceKm(pickupPointRef.current, point) : null,
           };
         })
@@ -1298,7 +1882,8 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     } finally {
       setLoadingDrivers(false);
     }
-  }, []);
+  }, [pickupCity, pickupCountryCode]);
+
   useEffect(() => {
     if (gpsReady && rideMode === "request") {
       // 🚨 Force loadDrivers to run when GPS is ready
@@ -1342,13 +1927,27 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
   useEffect(() => {
     if (pickupPoint && dropoffPoint && rideMode === "request") {
       setTimeout(() => {
-        cameraDirectorRef.current.getPaddingProvider().update("customer-request", {
-          top: 360,
-          left: 45,
-          right: 45,
-          bottom: 90,
-        });
-        cameraDirectorRef.current.fitToCoordinates([pickupPoint, dropoffPoint], true);
+        const cameraTarget = cityLevelCameraTarget(pickupPoint, dropoffPoint);
+        if (cameraTarget.shouldFitRoute) {
+          cameraDirectorRef.current.getPaddingProvider().update("customer-request", {
+            top: 360,
+            left: 45,
+            right: 45,
+            bottom: 90,
+          });
+          cameraDirectorRef.current.fitToCoordinates([pickupPoint, dropoffPoint], true);
+          return;
+        }
+
+        cameraDirectorRef.current.animateCamera(
+          {
+            center: cameraTarget.center,
+            heading: 0,
+            pitch: 0,
+            zoom: cameraTarget.zoom,
+          },
+          650,
+        );
       }, 250);
     }
   }, [pickupPoint, dropoffPoint, rideMode]);
@@ -1356,10 +1955,13 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
   const clearActiveRequestState = useCallback(
     (options?: { showAlert?: boolean; title?: string; message?: string }) => {
       setLiveDriverPoint(null);
+      lastVisibleAcceptedDriverPointRef.current = null;
       setAcceptedDriverId("");
+      setAcceptedDriverSnapshot(null);
       setRouteCoords([]);
       liveRouteRef.current = null;
       lastNavigationSnapshotRef.current = null;
+      lastRideRoutePhaseRef.current = "";
       setNavigationSnapshot(null);
       routeEngineRef.current.stopNavigation();
       layerManagerRef.current.clearLayer("client-route");
@@ -1390,9 +1992,9 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       .order("updated_at", { ascending: false })
       .limit(1);
 
-    if (requestId) {
-      query = query.or(`request_id.eq.${requestId},request_id.is.null`);
-    }
+    // Always load the newest location for the accepted provider. A location row can
+    // briefly retain the previous request id during status transitions; filtering it
+    // here made the customer's driver car disappear.
 
     const { data } = await query.maybeSingle();
     const row = data as LiveLocationRow | null;
@@ -1400,7 +2002,11 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
     if (!point) return;
 
-    await handleLiveDriverLocation(row || { provider_id: driverId, latitude: point.latitude, longitude: point.longitude }, true);
+    await handleLiveDriverLocation(
+      row || { provider_id: driverId, latitude: point.latitude, longitude: point.longitude },
+      true,
+      mode,
+    );
   }
 
   async function handleRideUpdate(next: any) {
@@ -1417,7 +2023,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
           })
           .eq("id", next.id);
       } catch (error) {
-        console.warn("[RideRequest] Could not auto-cancel stale request:", error);
+        devWarn("[RideRequest] Could not auto-cancel stale request:", error);
       }
 
       clearActiveRequestState({ showAlert: true, title: "Ride timed out", message: "Your search has been stopped." });
@@ -1441,14 +2047,33 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
     setPickupAddress(next.pickup_address || pickupAddress);
     setDropoffAddress(next.dropoff_address || dropoffAddress);
+    setPickupCountryCode(next.country_code || pickupCountryCode);
+    setPickupCity(next.city || pickupCity);
+
+    const nextMode = statusToRideMode(next.status, !!driverId);
+    const previousMode = rideModeRef.current;
+    const shouldAutoFollowDriver =
+      !!driverId &&
+      (!acceptedDriverId || acceptedDriverId !== driverId || previousMode !== nextMode);
 
     if (driverId) {
       setAcceptedDriverId(driverId);
-      followDriverRef.current = false;
-      setFollowingDriver(false);
+      const matchedDriver = drivers.find((driver) => driver.provider.id === driverId);
+      if (matchedDriver?.point) {
+        setAcceptedDriverSnapshot({
+          point: matchedDriver.point,
+          heading: matchedDriver.heading || 0,
+        });
+      }
+      if (shouldAutoFollowDriver) {
+        followDriverRef.current = true;
+        setFollowingDriver(true);
+      }
     }
 
-    const nextMode = statusToRideMode(next.status, !!driverId);
+    // Update the ref synchronously. React state updates later, but route rebuilding and
+    // the first live-location read must already use the new pickup/drop-off phase.
+    rideModeRef.current = nextMode;
     setRideMode(nextMode);
     setRequestPanelOpen(false);
     closeSheetSmall();
@@ -1457,20 +2082,46 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 
     if (nextMode === "completed") {
       setLiveDriverPoint(null);
+      lastVisibleAcceptedDriverPointRef.current = null;
       setAcceptedDriverId("");
+      setAcceptedDriverSnapshot(null);
       setRouteCoords([]);
       liveRouteRef.current = null;
       lastNavigationSnapshotRef.current = null;
+      lastRideRoutePhaseRef.current = "";
       setNavigationSnapshot(null);
       routeEngineRef.current.stopNavigation();
       layerManagerRef.current.clearLayer("client-route");
       layerManagerRef.current.setPolylines("client-route", []);
       setSearchStartedAt(null);
-      setCompletedRideForRating(next);
-      setRatingStars(5);
-      setRatingComment("");
+      setCompletedRideForRating(null);
+      const completedRequestId = String(next.id || activeRequestIdRef.current || activeRequestId || "");
+      const providerId = String(
+        next.accepted_provider_id ||
+          next.provider_id ||
+          next.driver_id ||
+          "",
+      );
+      const customerId = String(
+        next.customer_user_id ||
+          next.customer_id ||
+          next.user_id ||
+          "",
+      );
       setRequestPanelOpen(false);
       closeSheetSmall();
+      router.replace({
+        pathname: "/company-stack/berries-services/ride/complete" as any,
+        params: {
+          requestId: completedRequestId,
+          serviceType: SERVICE_TYPE,
+          providerId,
+          customerId,
+          fare: String(next.estimated_fare || next.fare || next.total_amount || ""),
+          currency: String(next.estimated_currency || next.currency || ""),
+          returnTo: "/company-stack/berries-services/ride",
+        },
+      } as any);
       return;
     }
 
@@ -1480,6 +2131,23 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     }
 
     if (driverId) {
+      const target = nextMode === "on_trip" ? dropoff : pickup;
+      const phaseKey = `${driverId}:${nextMode}:${routeKey(target)}`;
+      if (phaseKey !== lastRideRoutePhaseRef.current) {
+        lastRideRoutePhaseRef.current = phaseKey;
+        routeBuildGenerationRef.current += 1;
+        setRouteCoords([]);
+        liveRouteRef.current = null;
+        roadRouteRef.current = [];
+        routeLoadingRef.current = false;
+        lastRouteTargetKeyRef.current = "";
+        lastRouteOriginRef.current = null;
+        lastRouteBuildAtRef.current = 0;
+        lastRerouteAtRef.current = 0;
+        lastNavigationSnapshotRef.current = null;
+        setNavigationSnapshot(null);
+        routeEngineRef.current.stopNavigation();
+      }
       await loadAcceptedDriverLiveLocation(driverId, nextMode);
       return;
     }
@@ -1487,6 +2155,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     if (nextMode === "searching") {
       setRouteCoords([]);
       liveRouteRef.current = null;
+      lastRideRoutePhaseRef.current = "";
       routeEngineRef.current.stopNavigation();
     }
   }
@@ -1600,7 +2269,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     };
   }, [activeRequestId]);
 
-   useEffect(() => {
+  useEffect(() => {
     if (!acceptedDriverId || !activeRequestId) return;
 
     const channel = supabase
@@ -1611,13 +2280,14 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
           event: "*",
           schema: "public",
           table: "transport_live_locations",
-          filter: `request_id=eq.${activeRequestId}`,
+          filter: `provider_id=eq.${acceptedDriverId}`,
         },
         async (payload) => {
           const next = payload.new as LiveLocationRow;
           if (!next) return;
           if (next.provider_id !== acceptedDriverId) return;
-
+          // The accepted provider id is authoritative. Do not hide the car during
+          // pickup/drop-off transitions because request_id propagation can lag.
           const point = getLivePoint(next);
           if (!point) return;
 
@@ -1625,13 +2295,32 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         }
       )
       .subscribe((status) => {
-        console.log("[Rider] Live driver channel status:", status);
+        devLog("[Rider] Live driver channel status:", status);
       });
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, [acceptedDriverId, activeRequestId]);
+
+  useEffect(() => {
+    if (!acceptedDriverId || !activeRequestId) return;
+    if (rideMode === "request" || rideMode === "searching" || rideMode === "completed" || rideMode === "cancelled") return;
+
+    let cancelled = false;
+    const tick = async () => {
+      if (cancelled) return;
+      await loadAcceptedDriverLiveLocation(acceptedDriverId, rideModeRef.current);
+    };
+
+    tick();
+    const timer = setInterval(tick, 5000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [acceptedDriverId, activeRequestId, rideMode]);
 
   useEffect(() => {
     if (rideMode !== "request" && rideMode !== "searching") return;
@@ -1681,6 +2370,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       const result = await reverseAddress(point, typed);
       setPickupAddress(first?.title || result.address || typed);
       setPickupCountryCode(result.countryCode || pickupCountryCode);
+      setPickupCity(result.city || pickupCity);
 
       cameraDirectorRef.current.animateCamera(
           {
@@ -1754,8 +2444,10 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     openSheet();
     setLiveDriverPoint(null);
     setAcceptedDriverId("");
+    setAcceptedDriverSnapshot(null);
     setRouteCoords([]);
     liveRouteRef.current = null;
+    lastRideRoutePhaseRef.current = "";
     routeEngineRef.current.stopNavigation();
     setNavigationSnapshot(null);
   }, []);
@@ -1775,7 +2467,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         .eq("id", existingRequestId)
         .in("status", ["open", "searching"]);
     } catch (error) {
-      console.warn("[RideRequest] Could not cancel previous search:", error);
+      devWarn("[RideRequest] Could not cancel previous search:", error);
     } finally {
       resetRideSearchUi();
     }
@@ -1800,6 +2492,14 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         return;
       }
 
+      if (!selectedAvailability.nearest) {
+        Alert.alert(
+          "No car available",
+          `${selectedRide.label} is not available near your pickup right now. Try refreshing or choose another ride type.`,
+        );
+        return;
+      }
+
       setSaving(true);
 
       if (activeRequestIdRef.current || activeRequestId) {
@@ -1815,7 +2515,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         return;
       }
 
-            const payload = {
+      const payload = {
         customer_user_id: user.id,
         request_type: "ride",
         pickup_address: pickupAddress.trim(),
@@ -1834,7 +2534,9 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         payment_method: paymentMethod,
         payment_status: paymentMethod === "cash" ? "unpaid" : "pending",
         note: note.trim() || null,
-        status: "open", // 🚨 CRITICAL: Must be "open" for the driver to see it
+        country_code: pickupCountryCode || null,
+        city: pickupCity || null,
+        status: "open",
         provider_id: null,
         driver_id: null,
         accepted_provider_id: null,
@@ -1843,9 +2545,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         updated_at: new Date().toISOString(),
       };
 
-      const { data, error } = await supabase.from("berries_ride_requests").insert(payload).select("*").single();
-
-      if (error) throw error;
+      const data = await insertRideRequest(payload);
 
       setActiveRequestId(data.id);
       activeRequestIdRef.current = data.id;
@@ -1865,7 +2565,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
       }
       searchTimeoutRef.current = setTimeout(() => {
         cancelSearch();
-      }, 30000); // 30 seconds
+      }, 30000);
 
     } catch (error: any) {
       resetRideSearchUi();
@@ -1896,14 +2596,14 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
         .eq("id", requestId)
         .in("status", ["open", "searching"]);
     } catch (error: any) {
-      console.warn("[RideRequest] Cancel search failed:", error);
+      devWarn("[RideRequest] Cancel search failed:", error);
     } finally {
       resetRideSearchUi();
       Alert.alert("Search timed out", "No driver accepted your ride. Please try again.");
     }
   }, [activeRequestId, resetRideSearchUi]);
 
-    async function stopSearchingRide() {
+  async function stopSearchingRide() {
     const requestId = activeRequestIdRef.current || activeRequestId;
 
     if (!requestId) {
@@ -1933,7 +2633,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
                 .eq("id", requestId)
                 .in("status", ["open", "searching"]);
             } catch (error: any) {
-              console.warn("[RideRequest] Stop searching failed:", error);
+              devWarn("[RideRequest] Stop searching failed:", error);
             } finally {
               resetRideSearchUi();
               setSaving(false);
@@ -1948,39 +2648,49 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
     return <BerriesLoadingScreen text="Opening ride..." />;
   }
 
-  if (!pickupPoint) {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.gpsLoadingContainer}>
-          <ActivityIndicator size="large" color={BLUE} />
-          <Text style={styles.gpsLoadingTitle}>Finding GPS Location</Text>
-          <Text style={styles.gpsLoadingText}>Waiting for your real pickup location...</Text>
-
-          <Pressable style={styles.gpsRetryBtn} onPress={loadCurrentLocation}>
-            <Text style={styles.gpsRetryText}>Try Again</Text>
-          </Pressable>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
   return (
     <SafeAreaView style={styles.safe}>
       <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
         <View style={styles.flex}>
+          {/* --- GOOGLE MAPS STYLE MAP --- */}
           <MapView
             ref={(ref) => {
               cameraDirectorRef.current.attachMap(ref as any);
             }}
             style={styles.map}
             provider={PROVIDER_GOOGLE}
-            initialRegion={makeRegion(pickupPoint)}
-            showsUserLocation
-            showsCompass={false}
-            showsMyLocationButton={false}
+            initialRegion={makeRegion(pickupPoint || DEFAULT_MAP_POINT)}
+            showsUserLocation={false}
+            showsCompass={true}
+            showsMyLocationButton={true}
+            showsBuildings={false}
+            rotateEnabled={false}
+            pitchEnabled={false}
+            toolbarEnabled={false}
+            loadingEnabled
             mapType="standard"
-            customMapStyle={BERRIES_CLIENT_MAP_STYLE}
+            customMapStyle={BERRIES_DRIVER_MAP_STYLE}
             onPress={closeSheetSmall}
+            onLongPress={async (event) => {
+              if (rideMode !== "request") return;
+              const point = event.nativeEvent.coordinate;
+              const placingPickup = step === "pickup" || !pickupPoint;
+              const result = await reverseAddress(
+                point,
+                placingPickup ? "Dropped pickup pin" : "Dropped destination pin",
+              );
+              if (placingPickup) {
+                setPickupPoint(point);
+                setPickupAddress(result.address || "Dropped pickup pin");
+                setPickupCountryCode(result.countryCode || pickupCountryCode);
+                setPickupCity(result.city || pickupCity);
+                setStep("dropoff");
+              } else {
+                setDropoffPoint(point);
+                setDropoffAddress(result.address || "Dropped destination pin");
+                setStep("choose");
+              }
+            }}
             onPanDrag={() => {
               followDriverRef.current = false;
               cameraDirectorRef.current.onUserGesture();
@@ -1988,10 +2698,32 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
               setFollowingDriver(false);
             }}
           >
+            {/* ROUTE POLYLINES */}
             {mapLayers.polylines.map(renderMapPolyline)}
+
+            {dropoffPoint && rideMode === "on_trip" ? (
+              <Circle
+                center={dropoffPoint}
+                radius={80}
+                strokeColor="rgba(22,163,74,0.72)"
+                fillColor="rgba(34,197,94,0.16)"
+                strokeWidth={2}
+                zIndex={18}
+              />
+            ) : null}
+
+            {/* PINS AND MARKERS */}
             {mapLayers.markers.map(renderMapMarker)}
+            {navigationDriverPoint && !["request", "searching", "completed", "cancelled"].includes(rideMode) ? (
+              <Marker key="client-live-driver-failsafe" coordinate={navigationDriverPoint} anchor={{ x: 0.5, y: 0.5 }} flat rotation={navigationDriverHeading || 0} zIndex={9999} tracksViewChanges>
+                <View style={styles.liveCarMarkerShell} collapsable={false}>
+                  <Image source={CAR_IMAGE} resizeMode="contain" style={styles.carImage} />
+                </View>
+              </Marker>
+            ) : null}
           </MapView>
 
+          {/* --- TOP BAR --- */}
           <View style={styles.topBar}>
             <Pressable
               style={styles.roundBtn}
@@ -2023,6 +2755,47 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             </Pressable>
           </View>
 
+          {/* --- NAVIGATION SIGNS (TURN-BY-TURN) --- */}
+          {showCustomerNavigationSigns && !showCustomerIdleCruise ? (
+            <View style={styles.customerManeuverCard} pointerEvents="none">
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <View style={styles.customerManeuverHeader}>
+                  <Text style={styles.customerManeuverDistance}>{customerManeuverInfo.distance}</Text>
+                  <Text style={styles.customerManeuverRoad} numberOfLines={1}>{customerManeuverInfo.road}</Text>
+                </View>
+                <Text style={styles.customerManeuverTitle} numberOfLines={2}>{customerManeuverInfo.title}</Text>
+
+                <View style={styles.customerLaneRow}>
+                  {customerManeuverInfo.laneIcons.map((iconName, index) => (
+                    <View
+                      key={`${String(iconName)}-${index}`}
+                      style={[
+                        styles.customerLaneIcon,
+                        isRecommendedLaneIcon(String(iconName)) && styles.customerLaneIconActive,
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name={iconName}
+                        size={24}
+                        color={isRecommendedLaneIcon(String(iconName)) ? "#ffffff" : "rgba(255,255,255,0.56)"}
+                      />
+                    </View>
+                  ))}
+                </View>
+
+                <Text style={styles.customerLaneText} numberOfLines={1}>{customerManeuverInfo.laneText}</Text>
+
+                {customerManeuverInfo.nextIcon && customerManeuverInfo.nextRoadName ? (
+                  <View style={styles.customerThenRow}>
+                    <Text style={styles.customerThenText}>Then</Text>
+                    <Text style={styles.customerThenRoad} numberOfLines={1}>{customerManeuverInfo.nextRoadName}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {/* --- IDLE NAVIGATION (CRUISE MODE) --- */}
           {showCustomerIdleCruise ? (
             <Pressable
               style={styles.customerIdleOverlay}
@@ -2053,42 +2826,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             </Pressable>
           ) : null}
 
-          {showCustomerNavigationSigns && !showCustomerIdleCruise ? (
-            <View style={styles.customerManeuverCard}>
-              <View style={styles.customerManeuverIconBox}>
-                <MaterialCommunityIcons name={customerManeuverInfo.icon} size={30} color="#ffffff" />
-              </View>
-
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.customerManeuverDistance}>{customerManeuverInfo.distance}</Text>
-                <Text style={styles.customerManeuverTitle} numberOfLines={1}>{customerManeuverInfo.title}</Text>
-                <Text style={styles.customerManeuverRoad} numberOfLines={1}>{customerManeuverInfo.road}</Text>
-
-                <View style={styles.customerLaneRow}>
-                  {customerManeuverInfo.laneIcons.map((iconName, index) => (
-                    <View key={`${String(iconName)}-${index}`} style={[styles.customerLaneIcon, index === 0 && styles.customerLaneIconActive]}>
-                      <MaterialCommunityIcons
-                        name={iconName}
-                        size={17}
-                        color={index === 0 ? BLUE : "#64748b"}
-                      />
-                    </View>
-                  ))}
-                </View>
-
-                <Text style={styles.customerLaneText} numberOfLines={1}>{customerManeuverInfo.laneText}</Text>
-
-                {customerManeuverInfo.nextIcon && customerManeuverInfo.nextRoadName ? (
-                  <View style={styles.customerThenRow}>
-                    <Text style={styles.customerThenText}>Then</Text>
-                    <MaterialCommunityIcons name={customerManeuverInfo.nextIcon} size={13} color="#475569" />
-                    <Text style={styles.customerThenRoad} numberOfLines={1}>{customerManeuverInfo.nextRoadName}</Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-          ) : null}
-
+          {/* --- MINI MAP POPUP --- */}
           {showCustomerMiniMap ? (
             <Pressable
               style={styles.customerMiniMapPopup}
@@ -2176,10 +2914,47 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
                       </View>
                     </View>
 
+                    <View style={[
+                      styles.availabilityCard,
+                      selectedAvailability.nearest ? styles.availabilityCardReady : styles.availabilityCardEmpty,
+                    ]}>
+                      <View style={styles.availabilityIcon}>
+                        <MaterialCommunityIcons
+                          name={selectedAvailability.nearest ? "car-connected" : "car-off"}
+                          size={20}
+                          color={selectedAvailability.nearest ? "#16a34a" : "#ef4444"}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.availabilityTitle}>
+                          {loadingDrivers
+                            ? "Checking nearby cars"
+                            : selectedAvailability.nearest
+                              ? `${selectedAvailability.count} ${selectedAvailability.count === 1 ? "car" : "cars"} available`
+                              : `${selectedRide.label} unavailable`}
+                        </Text>
+                        <Text style={styles.availabilitySub} numberOfLines={1}>
+                          {loadingDrivers
+                            ? "Refreshing live driver locations near your pickup"
+                            : selectedAvailability.nearest
+                              ? `Nearest ${driverEtaDistanceText(selectedAvailability.nearest)}`
+                              : "Choose another ride type or refresh nearby cars"}
+                        </Text>
+                      </View>
+                      <Pressable style={styles.availabilityRefreshBtn} onPress={loadDrivers} disabled={loadingDrivers}>
+                        {loadingDrivers ? (
+                          <ActivityIndicator size="small" color={BLUE} />
+                        ) : (
+                          <MaterialCommunityIcons name="refresh" size={17} color={BLUE} />
+                        )}
+                      </Pressable>
+                    </View>
+
                     {/* ALL RIDE OPTIONS INSIDE SCROLLABLE AREA */}
                     {RIDE_OPTIONS.map((item) => {
                       const active = item.value === vehicleType;
                       const optionFare = estimate ? estimate.fare * (item.multiplier / selectedRide.multiplier) : null;
+                      const availability = rideAvailability[item.value] || { count: 0, nearest: null };
                       return (
                         <Pressable
                           key={item.value}
@@ -2193,13 +2968,25 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
                               color={active ? "#ffffff" : BLUE}
                             />
                           </View>
-                          <View style={{ flex: 1 }}>
+                          <View style={{ flex: 1, minWidth: 0 }}>
                             <Text style={styles.rideName}>{item.label}</Text>
-                            <Text style={styles.rideSub}>{item.sub}</Text>
+                            <Text style={styles.rideSub} numberOfLines={1}>
+                              {availability.nearest
+                                ? `${item.sub} • ${driverEtaDistanceText(availability.nearest)}`
+                                : `${item.sub} • Not available nearby`}
+                            </Text>
                           </View>
-                          <Text style={styles.ridePrice}>
-                            {optionFare ? money(optionFare, estimate?.currency) : "--"}
-                          </Text>
+                          <View style={styles.rideRight}>
+                            <Text style={styles.ridePrice}>
+                              {optionFare ? money(optionFare, estimate?.currency) : "--"}
+                            </Text>
+                            <Text style={[
+                              styles.rideAvailabilityText,
+                              availability.nearest ? styles.rideAvailableText : styles.rideUnavailableText,
+                            ]}>
+                              {availability.nearest ? "Available" : "Unavailable"}
+                            </Text>
+                          </View>
                         </Pressable>
                       );
                     })}
@@ -2238,13 +3025,17 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
                           setEstimate(null);
                           setPricing(null);
                           loadPricing();
+                          loadDrivers();
                         }}
                       >
                         <MaterialCommunityIcons name="refresh" size={18} color={BLUE} />
                       </Pressable>
                       <Pressable
-                        disabled={saving || !estimate}
-                        style={[styles.requestButton, (saving || !estimate) && { opacity: 0.55 }]}
+                        disabled={saving || !estimate || !selectedAvailability.nearest}
+                        style={[
+                          styles.requestButton,
+                          (saving || !estimate || !selectedAvailability.nearest) && { opacity: 0.55 },
+                        ]}
                         onPress={submitRideRequest}
                       >
                         {saving ? (
@@ -2253,7 +3044,11 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
                           <>
                             <MaterialCommunityIcons name="check-circle-outline" size={17} color="#ffffff" />
                             <Text style={styles.requestText}>
-                              {estimate ? `Request ${selectedRide.label}` : "Estimate not ready"}
+                              {!estimate
+                                ? "Estimate not ready"
+                                : selectedAvailability.nearest
+                                  ? `Request ${selectedRide.label}`
+                                  : `${selectedRide.label} unavailable`}
                             </Text>
                           </>
                         )}
@@ -2307,21 +3102,6 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
             </View>
           )}
 
-          {rideMode === "arrived" && (
-            <View style={styles.dynamicFloatingBottomCard}>
-              <View style={styles.dynamicDriverRow}>
-                <MaterialCommunityIcons name="flag-checkered" size={24} color="#16a34a" />
-                <View style={{ flex: 1, marginLeft: 10 }}>
-                  <Text style={styles.dynamicCardTitle}>Driver has arrived</Text>
-                  <Text style={styles.dynamicCardSub}>Your driver is waiting at the pickup point.</Text>
-                </View>
-                <Pressable style={styles.dynamicMiniBtn} onPress={() => setRideMode("on_trip")}>
-                  <Text style={styles.dynamicMiniBtnText}>Start trip</Text>
-                </Pressable>
-              </View>
-            </View>
-          )}
-
           {rideMode === "on_trip" && (
             <View style={styles.dynamicFloatingBottomCard}>
               <View style={styles.dynamicDriverRow}>
@@ -2345,14 +3125,41 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
               setFollowingDriver(true);
               followDriverRef.current = true;
               routeEngineRef.current.recenter();
-              const point = liveDriverPoint || pickupPoint;
-              const heading = liveDriverPoint ? liveDriverHeading : 0;
-              if (liveDriverPoint) followDriverCamera(point, heading, true);
-              else cameraDirectorRef.current.animateCamera({ center: point, heading: 0, pitch: 0, zoom: 15.8 }, 700);
+              const point = navigationDriverPoint ?? pickupPoint;
+              if (!point) return;
+
+              const heading = navigationDriverPoint ? navigationDriverHeading : 0;
+              if (navigationDriverPoint) {
+                followDriverCamera(point, heading, true);
+              } else {
+                cameraDirectorRef.current.animateCamera(
+                  { center: point, heading: 0, pitch: 0, zoom: 15.8 },
+                  700,
+                );
+              }
             }}
           >
             <MaterialCommunityIcons name="crosshairs-gps" size={22} color={BLUE} />
           </Pressable>
+
+          {showCustomerNavigationSigns ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={voiceEnabled ? "Mute voice directions" : "Hear voice directions"}
+              style={[
+                styles.customerVoiceButton,
+                voiceEnabled ? styles.customerVoiceButtonActive : null,
+              ]}
+              hitSlop={12}
+              onPress={toggleCustomerVoice}
+            >
+              <MaterialCommunityIcons
+                name={voiceEnabled ? "microphone" : "microphone-off"}
+                size={22}
+                color={voiceEnabled ? "#ffffff" : BLUE}
+              />
+            </Pressable>
+          ) : null}
 
           {/* --- OPEN BUBBLE --- */}
           {!requestPanelOpen && rideMode === "request" ? (
@@ -2415,7 +3222,7 @@ const sign = routeEngineRef.current.sign.getCurrentSign({
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: "#f7fbff" },
   flex: { flex: 1 },
-  map: { ...StyleSheet.absoluteFillObject },
+  map: { ...StyleSheet.absoluteFillObject, backgroundColor: "#073555" },
 
   gpsLoadingContainer: {
     flex: 1,
@@ -2499,9 +3306,23 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  maneuverTurnPin: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#ffffff",
+    borderWidth: 2,
+    borderColor: "#0f172a",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  liveCarMarkerShell: {
+    width: 72, height: 86, alignItems: "center", justifyContent: "center",
+    backgroundColor: "transparent", zIndex: 9999, elevation: 9999,
+  },
   carImage: {
-    width: 42,
-    height: 42,
+    width: 46,
+    height: 64,
   },
   dotsButton: {
     width: 44,
@@ -2539,88 +3360,127 @@ const styles = StyleSheet.create({
     zIndex: 70,
     elevation: 70,
   },
+  customerVoiceButton: {
+    position: "absolute",
+    right: 16,
+    bottom: 212,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: GLASS,
+    borderWidth: 1,
+    borderColor: "rgba(219,234,254,0.9)",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 70,
+    elevation: 70,
+  },
+  customerVoiceButtonActive: {
+    backgroundColor: BLUE,
+    borderColor: "rgba(255,255,255,0.85)",
+  },
 
   customerManeuverCard: {
     position: "absolute",
-    top: Platform.OS === "ios" ? 108 : 78,
-    left: 12,
-    right: 82,
-    minHeight: 108,
+    top: Platform.OS === "ios" ? 104 : 74,
+    left: 10,
+    right: 92,
+    minHeight: 126,
     borderRadius: 22,
-    backgroundColor: "rgba(255,255,255,0.96)",
+    backgroundColor: "rgba(0,100,86,0.78)",
     borderWidth: 1,
-    borderColor: "rgba(219,234,254,0.95)",
-    padding: 10,
-    flexDirection: "row",
-    gap: 10,
+    borderColor: "rgba(151,255,233,0.34)",
+    paddingHorizontal: 12,
+    paddingTop: 11,
+    paddingBottom: 9,
+    shadowColor: "#020617",
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.34,
+    shadowRadius: 28,
     zIndex: 65,
     elevation: 65,
   },
-  customerManeuverIconBox: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    backgroundColor: BLUE,
+  customerManeuverHeader: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: 8,
+  },
+  customerManeuverIconBox: {
+    width: 0,
+    height: 0,
   },
   customerManeuverDistance: {
-    color: BLUE,
-    fontSize: 20,
+    color: "#ffffff",
+    fontSize: 22,
     fontWeight: "900",
-    lineHeight: 23,
+    lineHeight: 27,
   },
   customerManeuverTitle: {
-    marginTop: 1,
-    color: TEXT,
-    fontSize: 12,
+    marginTop: 4,
+    color: "rgba(255,255,255,0.84)",
+    fontSize: 14,
     fontWeight: "900",
+    lineHeight: 18,
   },
   customerManeuverRoad: {
-    marginTop: 1,
-    color: "#334155",
-    fontSize: 11,
+    flex: 1,
+    color: "#ffffff",
+    fontSize: 18,
     fontWeight: "900",
   },
   customerLaneRow: {
-    marginTop: 7,
+    marginTop: 10,
     flexDirection: "row",
-    gap: 5,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 13,
+    minHeight: 34,
+    borderRadius: 15,
+    backgroundColor: "rgba(2,6,23,0.24)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.08)",
+    paddingHorizontal: 8,
   },
   customerLaneIcon: {
-    width: 28,
-    height: 24,
-    borderRadius: 8,
-    backgroundColor: "#eef4ff",
+    width: 32,
+    height: 28,
+    borderRadius: 9,
+    backgroundColor: "transparent",
+    borderWidth: 0,
     alignItems: "center",
     justifyContent: "center",
   },
   customerLaneIconActive: {
-    backgroundColor: "#dbeafe",
+    backgroundColor: "rgba(255,255,255,0.14)",
     borderWidth: 1,
-    borderColor: BLUE,
+    borderColor: "rgba(255,255,255,0.22)",
   },
   customerLaneText: {
     marginTop: 4,
-    color: MUTED,
-    fontSize: 8,
+    color: "rgba(255,255,255,0.84)",
+    fontSize: 9,
     fontWeight: "900",
   },
   customerThenRow: {
-    marginTop: 3,
+    marginTop: 8,
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
   },
   customerThenText: {
-    color: MUTED,
-    fontSize: 9,
+    color: "#ffffff",
+    fontSize: 10,
     fontWeight: "900",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "rgba(2,6,23,0.28)",
+    overflow: "hidden",
   },
   customerThenRoad: {
     flex: 1,
-    color: TEXT,
-    fontSize: 9,
+    color: "#ffffff",
+    fontSize: 11,
     fontWeight: "900",
   },
   customerMiniMapPopup: {
@@ -2909,6 +3769,52 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     color: BLUE,
   },
+  availabilityCard: {
+    minHeight: 58,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    marginBottom: 9,
+  },
+  availabilityCardReady: {
+    backgroundColor: "#f0fdf4",
+    borderColor: "#bbf7d0",
+  },
+  availabilityCardEmpty: {
+    backgroundColor: "#fef2f2",
+    borderColor: "#fecaca",
+  },
+  availabilityIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  availabilityTitle: {
+    color: TEXT,
+    fontSize: 11,
+    fontWeight: "900",
+  },
+  availabilitySub: {
+    marginTop: 2,
+    color: MUTED,
+    fontSize: 9,
+    fontWeight: "800",
+  },
+  availabilityRefreshBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   rideRow: {
     minHeight: 58,
     borderRadius: 18,
@@ -2951,6 +3857,21 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "900",
     color: TEXT,
+  },
+  rideRight: {
+    minWidth: 82,
+    alignItems: "flex-end",
+  },
+  rideAvailabilityText: {
+    marginTop: 3,
+    fontSize: 8,
+    fontWeight: "900",
+  },
+  rideAvailableText: {
+    color: "#16a34a",
+  },
+  rideUnavailableText: {
+    color: "#ef4444",
   },
   paymentRow: {
     flexDirection: "row",

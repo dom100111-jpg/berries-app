@@ -2,38 +2,99 @@
   "expo": {
     "name": "berries-work",
     "slug": "berries-work",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-
+    "scheme": "berries",
     "plugins": [
       "expo-router",
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/sounds/request.wav",
+            "./assets/sounds/berries-incoming.wav"
+          ],
+          "defaultChannel": "berries-messages",
+          "enableBackgroundRemoteNotifications": true
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "Allow Berries to check which people in your address book already use Berries. Raw contact details are not stored."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Berries to use your camera for QR codes, video calls, Stream photos, and Stream videos.",
+          "microphonePermission": "Allow Berries to use your microphone for calls, voice notes, and Stream video recording.",
+          "recordAudioAndroid": true
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow Berries Studio to access photos you choose for editing.",
+          "savePhotosPermission": "Allow Berries Studio to save finished photos to your library.",
+          "granularPermissions": [
+            "photo"
+          ]
+        }
+      ],
       "expo-web-browser",
       "expo-video",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Berries Studio to record voiceovers and audio tracks."
+        }
+      ],
       "expo-mail-composer",
       "expo-localization",
-      "expo-asset"
+      "expo-asset",
+      "@bacons/apple-targets",
+      [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication",
+            "enableScreenShareService": true
+          }
+        }
+      ],
+      "@config-plugins/react-native-webrtc"
     ],
-
-    "scheme": "berries",
-
     "ios": {
-  "supportsTablet": true,
-  "bundleIdentifier": "com.anonymous.berrieswork",
-
-  "config": {
-    "googleMapsApiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
-  },
+      "supportsTablet": true,
+      "bundleIdentifier": "com.anonymous.berrieswork",
+      "entitlements": {
+        "com.apple.security.application-groups": [
+          "group.com.anonymous.berrieswork.screen-share"
+        ]
+      },
+      "config": {
+        "googleMapsApiKey": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
+      },
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Allow Berries Work to verify your clock-in and clock-out location.",
-        "NSCameraUsageDescription": "Allow Berries Work to take a selfie for clock-in and clock-out proof.",
-        "NSMicrophoneUsageDescription": "Allow Berries Work to record voice notes.",
-        "ITSAppUsesNonExemptEncryption": false
+        "NSCameraUsageDescription": "Allow Berries to use your camera for video calls, classroom video, QR scanning, identity proof, and Stream photos or videos.",
+        "NSMicrophoneUsageDescription": "Allow Berries to use your microphone for audio calls, video calls, classroom audio, voice notes, Studio voiceovers, and Stream video recording.",
+        "RTCAppGroupIdentifier": "group.com.anonymous.berrieswork.screen-share",
+        "RTCScreenSharingExtension": "com.anonymous.berrieswork.BerriesBroadcastExtension",
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": [
+          "audio",
+          "voip",
+          "remote-notification"
+        ],
+        "NSContactsUsageDescription": "Allow Berries to check which people in your address book already use Berries. Raw contact details are not stored.",
+        "NSPhotoLibraryUsageDescription": "Allow Berries Studio to access photos you choose for editing.",
+        "NSPhotoLibraryAddUsageDescription": "Allow Berries Studio to save finished photos to your library."
       }
     },
-
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -50,22 +111,41 @@
         "ACCESS_FINE_LOCATION",
         "CAMERA",
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+        "android.permission.READ_CONTACTS"
       ]
     },
-
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "2dee1692-bb0c-48d7-976f-0eec58800cee"
+        "projectId": "2dee1692-bb0c-48d7-976f-0eec58800cee",
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "BerriesBroadcastExtension",
+                  "bundleIdentifier": "com.anonymous.berrieswork.BerriesBroadcastExtension",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.com.anonymous.berrieswork.screen-share"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
       },
-      "EXPO_PUBLIC_SUPABASE_URL": "https://izypoumiqotguixznldf.supabase.co",
+      "EXPO_PUBLIC_SUPABASE_URL": "https://izypoumijotguixznldf.supabase.co",
       "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_AWTCZmINXPGPeuN8UQPD-A_i55c4b71",
       "EXPO_PUBLIC_GOOGLE_MAPS_API_KEY": "AIzaSyBCpc3cg6cFQQdCv4VzJRxnS_kDxg0X-38"
     },
-
-    "runtimeVersion": "1.0.0",
-
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "updates": {
       "enabled": true,
       "checkAutomatically": "ON_LOAD",

@@ -1,0 +1,15 @@
+Modified files
+app.json
+app/company-stack/chat/[conversationId].tsx
+src/BerriesChat/ChatCallEngine.ts
+src/BerriesChat/ChatCallLobby.tsx
+src/BerriesChat/ChatCallProvider.tsx
+src/BerriesChat/ChatCallRoom.tsx
+src/BerriesChat/ChatCallScreen.tsx
+src/BerriesChat/ChatInCallPanel.tsx
+src/BerriesChat/ChatIncomingCallScreen.tsx
+supabase/functions/chat-call-notify/index.ts
+
+New files
+assets/sounds/berries-incoming.wav
+supabase/migrations/20260806000100_berries_chat_calls_focused_repair.sql

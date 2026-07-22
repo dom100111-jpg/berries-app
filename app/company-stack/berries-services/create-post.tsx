@@ -55,6 +55,9 @@ type ProviderProfile = {
   service_area?: string | null;
   city?: string | null;
   country_code?: string | null;
+  verification_status?: string | null;
+  status?: string | null;
+  can_receive_jobs?: boolean | null;
 };
 
 const SERVICES: ServiceOption[] = [
@@ -201,6 +204,7 @@ export default function BerriesCreatePostScreen() {
   const [providerProfile, setProviderProfile] = useState<ProviderProfile | null>(null);
   const [publicProfile, setPublicProfile] = useState<ProviderProfile | null>(null);
   const [allowedServiceKeys, setAllowedServiceKeys] = useState<Record<string, boolean>>({});
+  const [providerProfilesByService, setProviderProfilesByService] = useState<Record<string, ProviderProfile>>({});
 
   const selectedServiceInfo = useMemo(
     () => SERVICES.find((service) => service.key === selectedService) || SERVICES[0],
@@ -229,30 +233,56 @@ export default function BerriesCreatePostScreen() {
       }
 
       const allowed: Record<string, boolean> = {};
+      const profilesByService: Record<string, ProviderProfile> = {};
 
       const rideResult = await supabase
         .from("transport_provider_profiles")
-        .select("id,user_id,provider_type,service_area,city,country_code,full_name,display_name,name,avatar_url,profile_image_url,photo_url")
+        .select("id,user_id,provider_type,service_area,city,country_code,full_name,display_name,name,avatar_url,profile_image_url,photo_url,verification_status,status,can_receive_jobs")
         .eq("user_id", user.id)
         .maybeSingle();
 
-      if (!rideResult.error && rideResult.data) {
+      if (
+        !rideResult.error &&
+        rideResult.data &&
+        ["approved", "verified", "active"].includes(String(rideResult.data.verification_status || rideResult.data.status || "").toLowerCase())
+      ) {
         allowed.ride = true;
+        profilesByService.ride = { ...(rideResult.data as ProviderProfile), service_type: "ride" };
+      }
+
+      const registrationResult = await supabase
+        .from("berries_provider_registrations")
+        .select("id,user_id,service_type,service_area,city,country_code,full_name,phone,email,verification_status")
+        .eq("user_id", user.id)
+        .eq("verification_status", "approved");
+
+      if (!registrationResult.error && registrationResult.data?.length) {
+        registrationResult.data.forEach((row: any) => {
+          const key = String(row.service_type || "").trim().toLowerCase();
+          if (!key) return;
+          allowed[key] = true;
+          profilesByService[key] = row as ProviderProfile;
+        });
       }
 
       const serviceResult = await supabase
         .from("berries_service_providers")
-        .select("id,user_id,service_type,service_area,city,country_code,full_name,display_name,name,avatar_url,profile_image_url,photo_url")
+        .select("id,user_id,service_type,service_area,city,country_code,full_name,display_name,name,avatar_url,profile_image_url,photo_url,verification_status,status")
         .eq("user_id", user.id);
 
       if (!serviceResult.error && serviceResult.data?.length) {
         serviceResult.data.forEach((row: any) => {
           const key = String(row.service_type || "").trim().toLowerCase();
-          if (key) allowed[key] = true;
+          const approved = ["approved", "verified", "active"].includes(String(row.verification_status || row.status || "").toLowerCase());
+          if (key && approved && !profilesByService[key]) {
+            allowed[key] = true;
+            profilesByService[key] = row as ProviderProfile;
+          }
         });
       }
 
       setAllowedServiceKeys(allowed);
+      setProviderProfilesByService(profilesByService);
     } finally {
       setLoadingProfile(false);
     }
@@ -280,6 +310,22 @@ export default function BerriesCreatePostScreen() {
           setCountryCode(profile.country_code || "");
           return profile;
         }
+      }
+
+      const registrationResult = await supabase
+        .from("berries_provider_registrations")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("service_type", serviceType)
+        .eq("verification_status", "approved")
+        .maybeSingle();
+
+      if (!registrationResult.error && registrationResult.data) {
+        const profile = registrationResult.data as ProviderProfile;
+        setProviderProfile(profile);
+        setCity(profile.city || profile.service_area || "");
+        setCountryCode(profile.country_code || "");
+        return profile;
       }
 
       const serviceResult = await supabase
@@ -363,7 +409,28 @@ export default function BerriesCreatePostScreen() {
       let profile =
         selectedService === "general"
           ? publicProfile
-          : providerProfile || (await loadProviderProfile(user.id, selectedService));
+          : providerProfile ||
+            providerProfilesByService[selectedService] ||
+            (await loadProviderProfile(user.id, selectedService));
+
+      if (selectedService !== "general" && !profile) {
+        Alert.alert("Provider profile required", "Only approved providers can post under this service.");
+        return;
+      }
+
+      const postCity =
+        selectedService === "general"
+          ? city.trim() || profile?.city || profile?.service_area || null
+          : profile?.city || profile?.service_area || null;
+      const postCountryCode =
+        selectedService === "general"
+          ? countryCode.trim() || profile?.country_code || null
+          : profile?.country_code || null;
+
+      if (selectedService !== "general" && (!postCity || !postCountryCode)) {
+        Alert.alert("Provider location missing", "Your approved provider profile needs a city and country before posting.");
+        return;
+      }
 
       const uploadedMedia = [] as Array<{
         publicUrl: string | null;
@@ -395,8 +462,8 @@ export default function BerriesCreatePostScreen() {
           user_id: user.id,
           service_type: selectedService,
 
-          country_code: countryCode.trim() || profile?.country_code || null,
-          city: city.trim() || profile?.city || profile?.service_area || null,
+          country_code: postCountryCode,
+          city: postCity,
 
           poster_name: posterName,
           poster_avatar_url: posterAvatar,
@@ -474,6 +541,7 @@ export default function BerriesCreatePostScreen() {
     loadProviderProfile,
     pickedMediaList,
     providerProfile,
+    providerProfilesByService,
     publicProfile,
     selectedService,
     title,
@@ -564,10 +632,25 @@ export default function BerriesCreatePostScreen() {
             </View>
 
             <Text style={styles.inputLabel}>City / service area</Text>
-            <TextInput value={city} onChangeText={setCity} placeholder="Example: Taichung" placeholderTextColor="#94a3b8" style={styles.input} />
+            <TextInput
+              value={city}
+              onChangeText={setCity}
+              placeholder="Example: Taichung"
+              placeholderTextColor="#94a3b8"
+              editable={isNormalPost}
+              style={[styles.input, !isNormalPost && styles.lockedInput]}
+            />
 
             <Text style={styles.inputLabel}>Country code</Text>
-            <TextInput value={countryCode} onChangeText={(v) => setCountryCode(v.toUpperCase())} placeholder="Example: TW" placeholderTextColor="#94a3b8" autoCapitalize="characters" style={styles.input} />
+            <TextInput
+              value={countryCode}
+              onChangeText={(v) => setCountryCode(v.toUpperCase())}
+              placeholder="Example: TW"
+              placeholderTextColor="#94a3b8"
+              autoCapitalize="characters"
+              editable={isNormalPost}
+              style={[styles.input, !isNormalPost && styles.lockedInput]}
+            />
           </View>
 
           <View style={styles.card}>
@@ -683,6 +766,7 @@ const styles = StyleSheet.create({
   cardSub: { color: MUTED, fontSize: 9, fontWeight: "600", marginTop: 2 },
   inputLabel: { color: MUTED, fontSize: 9, fontWeight: "700", marginTop: 12, marginBottom: 5 },
   input: { backgroundColor: BG, borderWidth: 1, borderColor: BORDER, borderRadius: 15, paddingHorizontal: 11, paddingVertical: 10, color: DARK, fontSize: 12, fontWeight: "600" },
+  lockedInput: { color: MUTED, backgroundColor: "#f1f5f9" },
   positionRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   positionChip: { borderWidth: 1, borderColor: BORDER, backgroundColor: BG, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7 },
   positionChipActive: { backgroundColor: DARK, borderColor: DARK },
